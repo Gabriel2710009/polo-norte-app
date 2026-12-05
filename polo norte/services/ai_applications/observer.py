@@ -139,7 +139,9 @@ async def _flush(channel_id, event_ids):
     try:
         app = ai_applications_db.obtener_aplicacion(str(channel_id))
         # Toda derivación (BLOQUEADO / HUMAN_REVIEW) pausa la IA en el ticket.
-        if not app or app.get("state") in ("BLOQUEADO", "HUMAN_REVIEW", "ARCHIVADO"):
+        if not app or app.get("state") in (
+            "BLOQUEADO", "HUMAN_REVIEW", "PAUSADO", "ARCHIVADO"
+        ):
             return
         canal = _bot.get_channel(int(channel_id)) if _bot is not None else None
         resultado = await pipeline.procesar(app["id"], _config, bot=_bot, channel=canal)
@@ -190,7 +192,7 @@ async def _chequear_seguridad(application_id, message_id, contenido, channel=Non
         await notifications.enviar_mensaje_ticket(
             application_id, channel, _config,
             messages.compose_security_derivation(flags["injection"]), "ESCALATION",
-            referencia=f"seguridad:{message_id}", reply_to=message_id,
+            referencia=f"seguridad:{message_id}", reply_to=message_id, bot=_bot,
         )
     except Exception as e:
         _state["errors"] += 1
@@ -462,6 +464,7 @@ async def _registrar_toma_control(app, message, autor_id=None,
             app["id"], getattr(message, "channel", None), _config,
             ack_texto or messages.compose_takeover_ack(), "ESCALATION",
             referencia=f"takeover:{mensaje_id}:{motivo}", reply_to=mensaje_id,
+            bot=_bot,
         )
         await notifications.notificar_logs(
             _bot, _config, app["id"],
@@ -485,6 +488,63 @@ async def _registrar_toma_control(app, message, autor_id=None,
         return False
 
 
+async def reanudar_ticket(app, autor_id, message, canal=None, confirmado=True,
+                          mensaje_id=None):
+    """Reactiva la IA de un ticket. Solo lo llama un administrador real."""
+    if not confirmado or app is None:
+        return False
+    if app.get("state") not in ("BLOQUEADO", "HUMAN_REVIEW", "PAUSADO"):
+        return False
+    mensaje_id = (
+        mensaje_id
+        if mensaje_id is not None
+        else (getattr(message, "id", None) if message is not None else None)
+    )
+    try:
+        ai_applications_db.actualizar_aplicacion(
+            app["id"], state="OBSERVANDO", verdict=None,
+            blocked_at=None, blocked_reason=None,
+            blocked_by=str(autor_id) if autor_id else None,
+        )
+        for inc in ai_applications_db.listar_incidentes(
+            app["id"], solo_abiertos=True
+        ):
+            ai_applications_db.actualizar_incidente(
+                inc["id"], "RESUELTO", str(autor_id) if autor_id else None
+            )
+        ai_applications_db.registrar_accion(
+            app["id"], "LOG_RESULT", "REANUDAR",
+            f"{app['id']}:LOG_RESULT:reanudar:{mensaje_id or autor_id}",
+            status="EJECUTADO",
+            payload=f"administrador={autor_id}",
+        )
+        destino = canal or (getattr(message, "channel", None) if message else None)
+        if destino is not None:
+            await notifications.enviar_mensaje_ticket(
+                app["id"], destino, _config,
+                messages.compose_resume_ack(), "ESCALATION",
+                referencia=f"reanudar:{mensaje_id or autor_id}",
+                reply_to=mensaje_id, bot=_bot,
+            )
+        await notifications.notificar_logs(
+            _bot, _config, app["id"],
+            notifications.embed_decision(
+                app["id"],
+                {
+                    "verdict": "OBSERVANDO",
+                    "reasons": [f"Ticket reanudado por administrador <@{autor_id}>"],
+                },
+                app.get("channel_id"),
+            ),
+        )
+        logger.info("[AI] ticket_reanudado app=%s admin=%s", app["id"], autor_id)
+        return True
+    except Exception as e:
+        _state["errors"] += 1
+        logger.warning("[AI] error_reanudando app=%s error=%s", app["id"], e)
+        return False
+
+
 async def _responder_mencion(app, message):
     """Respuesta puntual a un tercero que mencionó al bot. No toca el estado."""
     contenido = (getattr(message, "content", "") or "").strip()
@@ -495,7 +555,7 @@ async def _responder_mencion(app, message):
             app["id"], getattr(message, "channel", None), _config,
             messages.compose_answer(contenido, _config), "ANSWER",
             referencia=f"mencion:{getattr(message, 'id', 0)}",
-            reply_to=getattr(message, "id", None),
+            reply_to=getattr(message, "id", None), bot=_bot,
         )
         logger.info(
             "[AI] respuesta_mencion_puntual app=%s message=%s status=%s",
@@ -522,6 +582,19 @@ async def _tratar_autor(message, event_type, bot=None, es_staff=None):
     )
 
     contenido = getattr(message, "content", "") or ""
+    autor = getattr(message, "author", None)
+    if (
+        app is not None
+        and clasificacion["activacion_explicita"]
+        and authors.es_administrador_real(autor)
+        and authors.es_reanudacion(contenido)
+    ):
+        await reanudar_ticket(
+            app, getattr(autor, "id", None), message,
+            canal=getattr(message, "channel", None),
+        )
+        return False
+
     if (
         app is not None
         and clasificacion["puede_responder"]

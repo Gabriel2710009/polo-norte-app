@@ -129,28 +129,46 @@ class TestComandos(Base):
 
     def test_reanudar_rechaza_no_admin(self):
         inter = self._interaction(admin=False)
-        self._run(cog.ai_reanudar.callback(inter, "1", "REANUDAR"))
+        self._run(cog.ai_reanudar.callback(inter, confirmar="REANUDAR", ticket="1"))
         args = inter.response.send_message.call_args.args[0]
         self.assertIn("Administrador", args)
 
     def test_reanudar_exige_confirmacion_exacta(self):
         inter = self._interaction()
-        self._run(cog.ai_reanudar.callback(inter, "1", "si"))
+        self._run(cog.ai_reanudar.callback(inter, confirmar="si", ticket="1"))
         self.assertIn("REANUDAR", inter.response.send_message.call_args.args[0])
 
     def test_reanudar_admin_y_confirmacion(self):
         inter = self._interaction()
         app = {"id": 1, "channel_id": "5001", "state": "BLOQUEADO"}
         with patch.object(cog, "_resolver_app", return_value=app), \
+             patch.object(cog.ai_observer, "reanudar_ticket",
+                          new_callable=AsyncMock) as reanudar:
+            self._run(cog.ai_reanudar.callback(inter, confirmar="REANUDAR", ticket="5001"))
+        reanudar.assert_awaited_once()
+        self.assertEqual(reanudar.await_args.args[1], 999)
+
+    def test_pausar_con_canal_pausa_el_ticket(self):
+        inter = self._interaction()
+        canal = Mock()
+        canal.id = 5001
+        with patch.object(cog, "_resolver_app",
+                          return_value={"id": 1, "channel_id": "5001"}), \
              patch.object(cog.ai_db, "actualizar_aplicacion") as actualizar, \
-             patch.object(cog.ai_db, "listar_incidentes", return_value=[]):
-            self._run(cog.ai_reanudar.callback(inter, "5001", "REANUDAR"))
-        self.assertEqual(actualizar.call_args.kwargs["state"], "OBSERVANDO")
-        self.assertEqual(actualizar.call_args.kwargs["blocked_by"], "999")
+             patch.object(cog.ai_observer, "set_enabled") as set_enabled:
+            self._run(cog.ai_pausar.callback(inter, canal=canal, motivo="prueba"))
+        actualizar.assert_called_once_with(1, state="PAUSADO")
+        set_enabled.assert_not_called()
+
+    def test_pausar_sin_canal_pausa_global(self):
+        inter = self._interaction()
+        with patch.object(cog.ai_observer, "set_enabled") as set_enabled:
+            self._run(cog.ai_pausar.callback(inter))
+        set_enabled.assert_called_once_with(False, 999)
 
     def test_cerrar_rechaza_no_admin(self):
         inter = self._interaction(admin=False)
-        self._run(cog.ai_cerrar.callback(inter, "1", "CERRAR"))
+        self._run(cog.ai_cerrar.callback(inter, confirmar="CERRAR", ticket="1"))
         self.assertIn("Administrador", inter.response.send_message.call_args.args[0])
 
     def test_cerrar_admin_llama_a_lifecycle(self):
@@ -160,7 +178,7 @@ class TestComandos(Base):
              patch.object(cog.lifecycle, "al_cerrar_por_administrador",
                           new_callable=AsyncMock,
                           return_value={"rol": {"status": "SIMULADO"}}) as cerrar:
-            self._run(cog.ai_cerrar.callback(inter, "5001", "CERRAR"))
+            self._run(cog.ai_cerrar.callback(inter, confirmar="CERRAR", ticket="5001"))
         cerrar.assert_awaited_once()
 
     def test_setup_registra_cinco_comandos(self):

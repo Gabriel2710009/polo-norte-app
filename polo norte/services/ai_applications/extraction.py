@@ -39,6 +39,18 @@ _PATRON_MAFIA = re.compile(
     r"(?:mafia|banda|gang|organizaci[oó]n)\s*:?\s*([^\n]{0,80})",
     re.IGNORECASE,
 )
+_PATRON_TIEMPO_LABEL = re.compile(
+    r"tiempo[^:\n]{0,30}:\s*(\d+|un[oa]?)\s*(a[nñ]os?|meses?|semanas?|d[ií]as?)",
+    re.IGNORECASE,
+)
+_PATRON_HORAS_LABEL = re.compile(
+    r"disponibilidad[^:\n]{0,40}:\s*(\d+)(?!\s*(?:a[nñ]os?|meses?|d[ií]as?))",
+    re.IGNORECASE,
+)
+_PATRON_REGION = re.compile(
+    r"\b(LATAM|LATINOAM[eé]RICA|ESPA[nñ]A|SPAIN)\b", re.IGNORECASE
+)
+
 _REGION_ES = re.compile(r"espa[nñ]a|spain", re.IGNORECASE)
 _REGION_LATAM = re.compile(
     r"latinoam[eé]rica|latam|argentina|m[eé]xico|colombia|chile|per[uú]|bolivia|uruguay|paraguay|venezuela|ecuador",
@@ -88,6 +100,20 @@ def extraer_de_texto(texto):
             "evidence": m_edad.group(0).strip()[:400],
         }
 
+    m_tiempo = _PATRON_TIEMPO_LABEL.search(texto)
+    if m_tiempo:
+        valor = f"{m_tiempo.group(1)} {m_tiempo.group(2)}"
+        campos["tiempo_servidor"] = {
+            "value": valor, "evidence": m_tiempo.group(0).strip()[:400]
+        }
+
+    m_horas = _PATRON_HORAS_LABEL.search(texto)
+    if m_horas:
+        campos["disponibilidad_horas"] = {
+            "value": m_horas.group(1),
+            "evidence": m_horas.group(0).strip()[:400],
+        }
+
     m = _PATRON_CUALIDADES.search(texto)
     if m:
         texto_cualidades = m.group(1).strip()
@@ -104,11 +130,23 @@ def extraer_de_texto(texto):
             valor = "no"
         campos["mafia_banda"] = {"value": valor[:80], "evidence": m.group(0)[:300]}
 
+    # La región se lee del VALOR del campo, no de la etiqueta
+    # "(España/Latam)" que aparece en la plantilla.
+    m_linea_horario = re.search(r"horario[^\n]*:\s*(.+)", texto, re.IGNORECASE)
+    texto_horario = m_linea_horario.group(1) if m_linea_horario else texto
+
     if campos["horario"]["value"]:
-        region = "ESPAÑA" if _REGION_ES.search(texto) else (
-            "LATINOAMERICA" if _REGION_LATAM.search(texto) else "NO_ESPECIFICADA"
+        region = "ESPAÑA" if _REGION_ES.search(texto_horario) else (
+            "LATINOAMERICA" if _REGION_LATAM.search(texto_horario) else "NO_ESPECIFICADA"
         )
         campos["horario"]["value"] = f"{campos['horario']['value']} ({region})"
+    else:
+        m_region = _PATRON_REGION.search(texto_horario)
+        if m_region:
+            campos["horario"] = {
+                "value": m_region.group(1).upper(),
+                "evidence": m_region.group(0),
+            }
 
     issues = []
     questions = []

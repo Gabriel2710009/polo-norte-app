@@ -94,4 +94,4 @@ def construir_payload(mensajes, campos_actuales=None, preguntas=None, config=Non
 
 
 def serializar(payload):
-    return json.dumps(payload, ensure_ascii=False)
+    return json.dumps(payload, ensure_ascii=False, default=str)

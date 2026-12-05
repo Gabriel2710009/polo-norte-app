@@ -540,7 +540,12 @@ def obtener_campos(application_id):
             "SELECT * FROM ai_application_fields WHERE application_id = %s",
             (application_id,),
         )
-        return {fila["field_key"]: fila for fila in _rows_to_list(cur)}
+        campos = {}
+        for fila in _rows_to_list(cur):
+            if fila.get("confidence") is not None:
+                fila["confidence"] = float(fila["confidence"])
+            campos[fila["field_key"]] = fila
+        return campos
     finally:
         cur.close()
         _close_conn(conn)

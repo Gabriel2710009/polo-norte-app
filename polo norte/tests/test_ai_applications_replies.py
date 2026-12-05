@@ -13,6 +13,7 @@ from services.ai_applications import actions, messages, notifications
 LIVE = {
     "mode": "live", "enabled": True, "actions_enabled": True,
     "supervisor_channel_id": 1414583118198870026,
+    "discord_reply_delay_seconds": 0,
 }
 DRY = dict(LIVE, mode="dry_run", actions_enabled=False)
 
@@ -38,6 +39,10 @@ class Base(unittest.TestCase):
         self.original.channel = self.canal
         self.original.reply = AsyncMock()
         self.canal.fetch_message = AsyncMock(return_value=self.original)
+        self.bot = Mock()
+        self.bot.get_message.side_effect = lambda mid: (
+            self.original if getattr(self.original, "id", None) == mid else None
+        )
 
         def registrar(app_id, tipo, target, clave, status="SIMULADO",
                       error=None, payload=None, reply_message_id=None):
@@ -77,7 +82,7 @@ class Base(unittest.TestCase):
                 aprobacion_validada=False):
         return self._run(notifications.enviar_mensaje_ticket(
             1, self.canal, config or LIVE, texto or messages.compose_ack("hola"),
-            proposito, aprobacion_validada, reply_to=reply_id,
+            proposito, aprobacion_validada, reply_to=reply_id, bot=self.bot,
         ))
 
 
@@ -89,7 +94,7 @@ class TestRespuestasVinculadas(Base):
         self.assertEqual(
             self.original.reply.call_args.kwargs["mention_author"], True
         )
-        self.assertEqual(self.canal.fetch_message.await_args.args[0], 100)
+        self.assertEqual(self.registros[0]["reply_message_id"], "100")
         self.canal.send.assert_not_awaited()
 
     def test_02_usuario_verificado(self):
@@ -104,7 +109,7 @@ class TestRespuestasVinculadas(Base):
         res = self._enviar(proposito="ANSWER", reply_id=777,
                            texto=messages.compose_answer("¿estado?", LIVE))
         self.assertEqual(res["status"], "EJECUTADO")
-        self.canal.fetch_message.assert_awaited_once_with(777)
+        self.canal.fetch_message.assert_not_awaited()
         self.original.reply.assert_awaited_once()
         self.canal.send.assert_not_awaited()
 
@@ -112,7 +117,7 @@ class TestRespuestasVinculadas(Base):
         self.original.id = 888
         self._enviar(proposito="ANSWER", reply_id=888,
                      texto=messages.compose_answer("¿plantilla?", LIVE))
-        self.canal.fetch_message.assert_awaited_once_with(888)
+        self.canal.fetch_message.assert_not_awaited()
         self.original.reply.assert_awaited_once()
 
     def test_05_no_envio_suelto_cuando_hay_original_valido(self):
@@ -140,15 +145,15 @@ class TestRespuestasVinculadas(Base):
         self.assertEqual(len(self.registros), 1)
 
     def test_07_fallback_si_original_no_existe(self):
-        self.canal.fetch_message.side_effect = discord.NotFound(
-            Mock(status=404), "mensaje no encontrado"
-        )
+        # Sin mensaje en caché se usa MessageReference, sin GET ni menciones extra.
+        self.bot.get_message.side_effect = lambda mid: None
         res = self._enviar(proposito="ACK")
         self.assertEqual(res["status"], "EJECUTADO")
         self.original.reply.assert_not_awaited()
+        self.canal.fetch_message.assert_not_awaited()
         self.canal.send.assert_awaited_once()
         self.assertEqual(
-            self.registros[0]["error"], "FALLBACK_MENSAJE_ORIGINAL_AUSENTE"
+            self.canal.send.call_args.kwargs["mention_author"], True
         )
         self.assertEqual(self.registros[0]["reply_message_id"], "100")
 

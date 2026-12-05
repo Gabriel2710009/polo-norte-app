@@ -5,10 +5,10 @@ decisiones de negocio ni ejecuta acciones. Si no hay credenciales, el
 proveedor no está disponible y se usa el fallback determinista.
 """
 
+import asyncio
 import json
 import logging
 import os
-import time
 from datetime import date
 from urllib import error as urllib_error
 from urllib import request as urllib_request
@@ -53,7 +53,13 @@ def _extraer_json(texto):
     return json.loads(texto[inicio:fin + 1])
 
 
-def analyze(payload, config, system_prompt=None):
+def _peticion(req, timeout):
+    """Llamada HTTP bloqueante, ejecutada en un hilo aparte."""
+    with urllib_request.urlopen(req, timeout=timeout) as respuesta:
+        return json.loads(respuesta.read().decode("utf-8"))
+
+
+async def analyze(payload, config, system_prompt=None):
     """Devuelve {"ok": bool, "data": dict|None, "error": str|None}."""
     if not disponible(config):
         return {"ok": False, "data": None, "error": "PROVEEDOR_NO_DISPONIBLE"}
@@ -86,8 +92,7 @@ def analyze(payload, config, system_prompt=None):
         _uso["llamadas"] += 1
         try:
             req = urllib_request.Request(url, data=datos, headers=cabeceras, method="POST")
-            with urllib_request.urlopen(req, timeout=timeout) as respuesta:
-                crudo = json.loads(respuesta.read().decode("utf-8"))
+            crudo = await asyncio.to_thread(_peticion, req, timeout)
             contenido = crudo["choices"][0]["message"]["content"]
             resultado = _extraer_json(contenido)
             valido, error = validar_resultado(resultado)
@@ -104,12 +109,12 @@ def analyze(payload, config, system_prompt=None):
             ultimo = f"HTTP_{e.code}"
             if e.code not in (429, 500, 502, 503, 504) or intento == intentos:
                 break
-            time.sleep(min(2 ** intento, 8))
+            await asyncio.sleep(min(2 ** intento, 8))
         except Exception as e:
             ultimo = str(e)
             if intento == intentos:
                 break
-            time.sleep(min(2 ** intento, 8))
+            await asyncio.sleep(min(2 ** intento, 8))
 
     logger.warning("[AI] proveedor_no_disponible error=%s", ultimo)
     return {"ok": False, "data": None, "error": ultimo or "ERROR_DESCONOCIDO"}

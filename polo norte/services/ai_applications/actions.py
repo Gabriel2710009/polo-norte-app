@@ -6,8 +6,10 @@ y valida todos los objetivos contra la configuración. En `dry_run` o con
 Discord.
 """
 
+import asyncio
 import hashlib
 import logging
+import time
 
 import discord
 
@@ -15,6 +17,33 @@ from database import ai_applications_db as db
 from services.ai_applications import messages
 
 logger = logging.getLogger("AIApplicationsActions")
+
+_ultimo_envio = {}
+
+
+async def _esperar_turno(channel_id, config):
+    """Espacia las respuestas para no disparar rate limits de Discord."""
+    delay = max(0.0, float(config.get("discord_reply_delay_seconds", 2.0)))
+    ahora = time.monotonic()
+    anterior = _ultimo_envio.get(channel_id, 0.0)
+    espera = delay - (ahora - anterior)
+    if espera > 0:
+        await asyncio.sleep(espera)
+    _ultimo_envio[channel_id] = time.monotonic()
+
+
+async def _enviar_con_reintento(func, *args, **kwargs):
+    """Reintenta una vez si Discord responde 429, sin bloquear el loop."""
+    for intento in range(2):
+        try:
+            return await func(*args, **kwargs)
+        except discord.HTTPException as e:
+            if e.status == 429 and intento == 0:
+                espera = float(getattr(e, "retry_after", 1.0) or 1.0)
+                logger.warning("[AI] rate_limit_discord esperando=%s", espera)
+                await asyncio.sleep(min(espera, 5.0))
+                continue
+            raise
 
 ALLOWLIST = (
     "ASSIGN_ROLE", "RENAME_CHANNEL", "LOG_RESULT", "NOTIFY_STAFF",
@@ -118,28 +147,41 @@ async def ejecutar(accion, application_id, config, bot=None,
         if not permisos.send_messages:
             raise AccionNoPermitida("bot sin permiso de envío en el ticket")
 
+        await _esperar_turno(channel.id, config)
+
         original = None
         if reply_id is not None:
             try:
-                original = await channel.fetch_message(int(reply_id))
-            except (discord.NotFound, discord.HTTPException, ValueError, TypeError) as e:
-                error = "FALLBACK_MENSAJE_ORIGINAL_AUSENTE"
-                logger.warning(
-                    "[AI] reply_fallback app=%s message=%s error=%s",
-                    application_id, reply_id, e,
-                )
-            else:
+                mid = int(reply_id)
+            except (ValueError, TypeError):
+                mid = None
+                error = "REPLY_ID_INVALIDO"
+            if mid is not None and bot is not None and hasattr(bot, "get_message"):
+                original = bot.get_message(mid)
+            if original is not None:
                 canal_original = getattr(original, "channel", None)
                 if canal_original is not None and getattr(canal_original, "id", None) != channel.id:
                     raise AccionNoPermitida("mensaje original fuera del ticket")
-                if not getattr(original, "reply", None):
-                    error = "FALLBACK_REPLY_NO_DISPONIBLE"
+                if getattr(original, "reply", None):
+                    await _enviar_con_reintento(
+                        original.reply, content=contenido, mention_author=True
+                    )
                 else:
-                    await original.reply(content=contenido, mention_author=True)
+                    error = "FALLBACK_REPLY_NO_DISPONIBLE"
+            elif mid is not None:
+                # Sin fetch HTTP: MessageReference responde al mensaje original
+                # y evita los 429 del endpoint GET /messages.
+                referencia = discord.MessageReference(
+                    channel_id=channel.id, message_id=mid, fail_if_not_exists=False
+                )
+                await _enviar_con_reintento(
+                    channel.send, content=contenido, reference=referencia,
+                    mention_author=True,
+                )
 
         # Sin original válido: envío controlado al canal, sin mencionar a nadie.
-        if original is None or error:
-            await channel.send(content=contenido)
+        if original is None and reply_id is None or error:
+            await _enviar_con_reintento(channel.send, content=contenido)
     elif tipo == "ASSIGN_ROLE":
         rol = None
         if member is not None and getattr(member, "guild", None) is not None:

@@ -72,13 +72,14 @@ def _nuevas_preguntas(decision, preguntas_previas):
 
 
 async def _hablar(application_id, canal, config, texto, proposito,
-                  aprobacion_validada=False, reply_to=None, referencia=None):
+                  aprobacion_validada=False, reply_to=None, referencia=None,
+                  bot=None):
     """Envía un mensaje al ticket por la acción allowlisted; nunca directo."""
     referencia = referencia or (f"msg:{reply_to}" if reply_to else None)
     try:
         return await notifications.enviar_mensaje_ticket(
             application_id, canal, config, texto, proposito, aprobacion_validada,
-            referencia=referencia, reply_to=reply_to,
+            referencia=referencia, reply_to=reply_to, bot=bot,
         )
     except Exception as e:
         logger.warning(
@@ -126,7 +127,7 @@ async def procesar(application_id, config, bot=None, channel=None):
         and provider.disponible(config)
     )
     if usar_modelo:
-        respuesta = provider.analyze(
+        respuesta = await provider.analyze(
             payload, config, system_prompt=conversation.SYSTEM_PROMPT
         )
         resultado = respuesta.get("data") or extraction.extraer_de_texto(texto)
@@ -195,6 +196,7 @@ async def procesar(application_id, config, bot=None, channel=None):
             application_id, channel, config,
             messages.compose_security_derivation(True), "ESCALATION",
             referencia=f"seguridad:{resumen['message_id']}", reply_to=original_id,
+            bot=bot,
         )
         await notifications.notificar_logs(
             bot, config, application_id,
@@ -219,6 +221,7 @@ async def procesar(application_id, config, bot=None, channel=None):
             application_id, channel, config,
             messages.compose_security_derivation(False), "ESCALATION",
             referencia=f"seguridad:{resumen['message_id']}", reply_to=original_id,
+            bot=bot,
         )
         await notifications.notificar_logs(
             bot, config, application_id,
@@ -249,7 +252,7 @@ async def procesar(application_id, config, bot=None, channel=None):
             else:
                 salientes["REPLY"] = await _hablar(
                     application_id, channel, config, reply_texto, "REPLY",
-                    reply_to=original_id,
+                    reply_to=original_id, bot=bot,
                 )
 
     if res["verdict"] == "APPROVED":
@@ -275,7 +278,7 @@ async def procesar(application_id, config, bot=None, channel=None):
         salientes["RESULT_APPROVED"] = await _hablar(
             application_id, channel, config,
             messages.compose_result(), "RESULT_APPROVED", validado,
-            reply_to=original_id,
+            reply_to=original_id, bot=bot,
         )
         return {"verdict": "APPROVED", "origen": origen,
                 "acciones": estados, "mensajes": salientes}
@@ -304,7 +307,7 @@ async def procesar(application_id, config, bot=None, channel=None):
             salientes["ESCALATION"] = await _hablar(
                 application_id, channel, config,
                 messages.compose_escalation(config), "ESCALATION",
-                reply_to=original_id,
+                reply_to=original_id, bot=bot,
             )
         return {"verdict": "HUMAN_REVIEW", "origen": origen,
                 "motivo": res["reasons"], "mensajes": salientes}
@@ -324,7 +327,7 @@ async def procesar(application_id, config, bot=None, channel=None):
         estado = await _hablar(
             application_id, channel, config,
             messages.compose_questions(ultimo_contenido, enviadas), "QUESTION",
-            reply_to=original_id,
+            reply_to=original_id, bot=bot,
         )
         if estado.get("status") == "ENVIADO":
             for item in enviadas:

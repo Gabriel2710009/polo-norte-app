@@ -1,3 +1,4 @@
+import asyncio
 import os
 import sys
 import unittest
@@ -143,8 +144,10 @@ class TestProveedorUsaPromptConversacional(unittest.TestCase):
         provider._uso.update(dia=None, llamadas=0, tokens=0)
         with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake"}, clear=False), \
              patch("urllib.request.urlopen", side_effect=urlopen):
-            provider.analyze({"mensajes": "hola"}, config,
-                             system_prompt=conversation.SYSTEM_PROMPT)
+            asyncio.run(provider.analyze(
+                {"mensajes": "hola"}, config,
+                system_prompt=conversation.SYSTEM_PROMPT,
+            ))
         system = capturas["cuerpo"]["messages"][0]["content"]
         self.assertIn("PoloLogs", system)
         self.assertIn(conversation.PLANTILLA, system)

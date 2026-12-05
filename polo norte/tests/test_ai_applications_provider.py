@@ -1,4 +1,4 @@
-import io
+import asyncio
 import json
 import os
 import sys
@@ -8,6 +8,10 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from services.ai_applications import extraction, provider
+
+def analyze_sync(payload, config, system_prompt=None):
+    return asyncio.run(provider.analyze(payload, config, system_prompt))
+
 
 CONFIG = {
     "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
@@ -49,7 +53,7 @@ class TestProveedor(unittest.TestCase):
     def test_sin_api_key_no_hace_llamada(self):
         with patch.dict(os.environ, {"NVIDIA_API_KEY": ""}, clear=False), \
              patch("urllib.request.urlopen", side_effect=AssertionError("HTTP")):
-            res = provider.analyze({"mensajes": "x"}, CONFIG)
+            res = analyze_sync({"mensajes": "x"}, CONFIG)
         self.assertFalse(res["ok"])
         self.assertEqual(res["error"], "PROVEEDOR_NO_DISPONIBLE")
 
@@ -60,14 +64,14 @@ class TestProveedor(unittest.TestCase):
                  "security_flags": {"injection": False, "insult": False}}
         with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake-key"}, clear=False), \
              patch("urllib.request.urlopen", return_value=_respuesta(json.dumps(datos))):
-            res = provider.analyze({"mensajes": "x"}, CONFIG)
+            res = analyze_sync({"mensajes": "x"}, CONFIG)
         self.assertTrue(res["ok"], res["error"])
         self.assertEqual(res["data"], datos)
 
     def test_schema_invalido_no_se_acepta(self):
         with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake-key"}, clear=False), \
              patch("urllib.request.urlopen", return_value=_respuesta('{"fields": []}')):
-            res = provider.analyze({"mensajes": "x"}, CONFIG)
+            res = analyze_sync({"mensajes": "x"}, CONFIG)
         self.assertFalse(res["ok"])
         self.assertIn("SCHEMA_INVALIDO", res["error"])
 
@@ -75,7 +79,7 @@ class TestProveedor(unittest.TestCase):
         with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake-key"}, clear=False), \
              patch("urllib.request.urlopen", side_effect=Exception("sin red")), \
              patch("time.sleep"):
-            res = provider.analyze({"mensajes": "x"}, CONFIG)
+            res = analyze_sync({"mensajes": "x"}, CONFIG)
         self.assertFalse(res["ok"])
         self.assertIsNone(res["data"])
 
@@ -84,7 +88,7 @@ class TestProveedor(unittest.TestCase):
         provider._uso.update(dia=date.today().isoformat(), llamadas=5, tokens=0)
         with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake-key"}, clear=False), \
              patch("urllib.request.urlopen", side_effect=AssertionError("HTTP")):
-            res = provider.analyze({"mensajes": "x"}, CONFIG)
+            res = analyze_sync({"mensajes": "x"}, CONFIG)
         self.assertFalse(res["ok"])
         self.assertEqual(res["error"], "PRESUPUESTO_DIARIO_AGOTADO")
 
@@ -98,7 +102,7 @@ class TestProveedor(unittest.TestCase):
 
         with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake-key"}, clear=False), \
              patch("urllib.request.urlopen", side_effect=urlopen):
-            provider.analyze({"mensajes": "x"}, CONFIG)
+            analyze_sync({"mensajes": "x"}, CONFIG)
         self.assertEqual(
             capturas["url"],
             "https://integrate.api.nvidia.com/v1/chat/completions",

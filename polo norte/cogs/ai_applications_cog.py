@@ -46,6 +46,15 @@ def _resolver_app(valor):
     return app
 
 
+def _resolver_app_interaction(interaction, canal=None, ticket=None):
+    """Usa el canal elegido o el canal donde se ejecutó el comando."""
+    if canal is not None:
+        return _resolver_app(str(getattr(canal, "id", 0)))
+    if ticket:
+        return _resolver_app(ticket)
+    return _resolver_app(str(getattr(interaction, "channel_id", 0)))
+
+
 @app_commands.command(
     name="ai_estado",
     description="Muestra el estado del módulo AI Applications (F1)",
@@ -123,8 +132,12 @@ async def ai_estado(interaction: discord.Interaction):
     name="ai_pausar",
     description="Pausa la observación del módulo AI Applications",
 )
-@app_commands.describe(motivo="Motivo opcional de la pausa")
-async def ai_pausar(interaction: discord.Interaction, motivo: str = ""):
+@app_commands.describe(
+    canal="Canal del ticket a pausar (por defecto, el canal actual)",
+    motivo="Motivo opcional de la pausa",
+)
+async def ai_pausar(interaction: discord.Interaction,
+                    canal: discord.TextChannel = None, motivo: str = ""):
     if not _puede_supervisar(interaction):
         await interaction.response.send_message(
             "❌ No tenés permisos para pausar el módulo AI.",
@@ -133,7 +146,16 @@ async def ai_pausar(interaction: discord.Interaction, motivo: str = ""):
         return
 
     try:
-        ai_observer.set_enabled(False, interaction.user.id)
+        if canal is not None:
+            app = _resolver_app_interaction(interaction, canal=canal)
+            if not app:
+                await interaction.response.send_message(
+                    "❌ No hay un ticket AI en ese canal.", ephemeral=True
+                )
+                return
+            ai_db.actualizar_aplicacion(app["id"], state="PAUSADO")
+        else:
+            ai_observer.set_enabled(False, interaction.user.id)
     except Exception as e:
         logger.warning("Error pausando AI Applications: %s", e)
         await interaction.response.send_message(
@@ -159,10 +181,12 @@ async def ai_pausar(interaction: discord.Interaction, motivo: str = ""):
     description="Reanuda un ticket bloqueado por seguridad (solo Administrador)",
 )
 @app_commands.describe(
-    ticket="ID de aplicación o ID de canal",
     confirmar="Escribí REANUDAR para confirmar",
+    canal="Canal del ticket a reanudar (por defecto, el canal actual)",
+    ticket="ID de aplicación o ID de canal (opcional)",
 )
-async def ai_reanudar(interaction: discord.Interaction, ticket: str, confirmar: str):
+async def ai_reanudar(interaction: discord.Interaction, confirmar: str,
+                      canal: discord.TextChannel = None, ticket: str = None):
     if not _es_administrador_real(interaction):
         await interaction.response.send_message(
             "❌ Se requiere el permiso real de **Administrador** de Discord.",
@@ -176,25 +200,21 @@ async def ai_reanudar(interaction: discord.Interaction, ticket: str, confirmar: 
         )
         return
 
-    app = _resolver_app(ticket)
-    if not app or app.get("state") != "BLOQUEADO":
+    app = _resolver_app_interaction(interaction, canal=canal, ticket=ticket)
+    if not app or app.get("state") not in ("BLOQUEADO", "HUMAN_REVIEW", "PAUSADO"):
         await interaction.response.send_message(
-            "❌ El ticket no existe o no está bloqueado.",
+            "❌ El ticket no existe o no está pausado/bloqueado.",
             ephemeral=True,
         )
         return
 
     try:
-        ai_db.actualizar_aplicacion(
-            app["id"], state="OBSERVANDO", blocked_at=None,
-            blocked_reason=None, blocked_by=str(interaction.user.id),
+        await ai_observer.reanudar_ticket(
+            app, interaction.user.id, None,
+            canal=canal or interaction.channel,
         )
-        for incidente in ai_db.listar_incidentes(app["id"], solo_abiertos=True):
-            ai_db.actualizar_incidente(
-                incidente["id"], "RESUELTO", str(interaction.user.id)
-            )
     except Exception as e:
-        logger.warning("Error reanudando ticket AI %s: %s", ticket, e)
+        logger.warning("Error reanudando ticket AI %s: %s", app["id"], e)
         await interaction.response.send_message(
             f"❌ No se pudo reanudar: `{e}`", ephemeral=True
         )
@@ -217,10 +237,12 @@ async def ai_reanudar(interaction: discord.Interaction, ticket: str, confirmar: 
     description="Cierra explícitamente un ticket AI y retira el rol temporal",
 )
 @app_commands.describe(
-    ticket="ID de aplicación o ID de canal",
     confirmar="Escribí CERRAR para confirmar",
+    canal="Canal del ticket a cerrar (por defecto, el canal actual)",
+    ticket="ID de aplicación o ID de canal (opcional)",
 )
-async def ai_cerrar(interaction: discord.Interaction, ticket: str, confirmar: str):
+async def ai_cerrar(interaction: discord.Interaction, confirmar: str,
+                    canal: discord.TextChannel = None, ticket: str = None):
     if not _es_administrador_real(interaction):
         await interaction.response.send_message(
             "❌ Se requiere el permiso real de **Administrador** de Discord.",
@@ -233,7 +255,7 @@ async def ai_cerrar(interaction: discord.Interaction, ticket: str, confirmar: st
             ephemeral=True,
         )
         return
-    app = _resolver_app(ticket)
+    app = _resolver_app_interaction(interaction, canal=canal, ticket=ticket)
     if not app:
         await interaction.response.send_message(
             "❌ No se encontró el ticket.", ephemeral=True

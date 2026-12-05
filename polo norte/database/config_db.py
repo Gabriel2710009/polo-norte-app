@@ -140,6 +140,7 @@ def init():
             "actions_enabled": True,
             "mode": "live",
             "interviewer_role_id": 1307612928211554386,
+            "discord_reply_delay_seconds": 2.0,
             "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
             "prompt_version": "ai-apps-chat-v1",
         }),))

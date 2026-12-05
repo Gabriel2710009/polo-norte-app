@@ -68,6 +68,46 @@ class TestExtraccion(unittest.TestCase):
         self.assertNotIn("AI_SCORE_THRESHOLD", prompts.SYSTEM_PROMPT)
 
 
+PLANTILLA_REAL = """→ Edad OOC:16
+→ Tiempo en el servidor: 2 años
+→ Disponibilidad en horas (semanales): 7
+→ Tres cualidades del por qué deberíamos elegirte: amable, social y compañero
+→Estás en alguna mafia/banda? no
+→Nombre IC: Gabriel Lozano
+→Horario en el que puedas trabajar (España/Latam): LATAM
+"""
+
+
+class TestExtraccionPlantillaReal(unittest.TestCase):
+
+    def test_horas_sin_la_palabra_horas(self):
+        campos = extraction.extraer_de_texto(PLANTILLA_REAL)["fields"]
+        self.assertEqual(campos["disponibilidad_horas"]["value"], "7")
+
+    def test_tiempo_en_anios(self):
+        campos = extraction.extraer_de_texto(PLANTILLA_REAL)["fields"]
+        self.assertEqual(campos["tiempo_servidor"]["value"], "2 años")
+
+    def test_region_latam_sin_rangos(self):
+        campos = extraction.extraer_de_texto(PLANTILLA_REAL)["fields"]
+        self.assertIn("LATAM", campos["horario"]["value"])
+
+    def test_no_pregunta_por_tiempo_ni_horas(self):
+        config = {
+            "min_age": 16, "min_server_days": 2, "min_weekly_hours": 5,
+            "min_hours_per_opening": 1, "require_roleplay_experience": True,
+            "require_teamwork": True, "require_blacklist_check": True,
+        }
+        campos = extraction.fusionar(extraction.extraer_de_texto(PLANTILLA_REAL))
+        reglas = decision.evaluar(campos, config)
+        campos_pregunta = {p["field"] for p in reglas["questions"]}
+        self.assertNotIn("tiempo_servidor", campos_pregunta)
+        self.assertNotIn("disponibilidad_horas", campos_pregunta)
+        self.assertNotIn("horario", campos_pregunta)
+        antiguedad = [r for r in reglas["rule_results"] if r["rule"] == "antiguedad"]
+        self.assertTrue(antiguedad and antiguedad[0]["ok"])
+
+
 class TestDecision(unittest.TestCase):
 
     def setUp(self):
@@ -129,11 +169,12 @@ class TestDecision(unittest.TestCase):
         res = decision.evaluar(self.campos, self.config, issues=issues)
         self.assertEqual(res["verdict"], "NEEDS_CLARIFICATION")
 
-    def test_horario_sin_rango_pide_aclaracion(self):
+    def test_horario_con_region_no_pide_la_region(self):
         campos = dict(self.campos)
         campos["horario"] = {"normalized_value": "tarde (España)"}
         res = decision.evaluar(campos, self.config)
-        self.assertEqual(res["verdict"], "NEEDS_CLARIFICATION")
+        self.assertEqual(res["verdict"], "APPROVED")
+        self.assertTrue(all(p["field"] != "horario" for p in res["questions"]))
 
     def test_cualidades_sin_roleplay_ni_equipo_piden_aclaracion(self):
         campos = dict(self.campos)

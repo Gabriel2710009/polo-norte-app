@@ -28,7 +28,8 @@ class Base(unittest.TestCase):
         self.canal.id = 5001
 
         async def enviar(app_id, canal, config, texto, proposito,
-                         aprobacion_validada=False, referencia=None, reply_to=None):
+                         aprobacion_validada=False, referencia=None, reply_to=None,
+                         bot=None):
             self.mensajes.append({
                 "texto": texto, "proposito": proposito,
                 "referencia": referencia, "reply_to": reply_to,

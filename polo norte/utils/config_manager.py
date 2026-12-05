@@ -145,6 +145,7 @@ DEFAULT_AI_APPLICATIONS_CONFIG = {
     "approved_channel_name": "espera-entrevista",
     "max_clarifications": 3,
     "debounce_seconds": 3.0,
+    "discord_reply_delay_seconds": 2.0,
     # Feature flags: ambas quedan desactivadas. mode=dry_run impide además
     # cualquier llamada al modelo y cualquier acción real sobre Discord.
     "analysis_enabled": True,

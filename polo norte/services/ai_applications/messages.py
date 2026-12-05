@@ -38,7 +38,10 @@ def compose_clarification(texto):
 
 def compose_ack(resumen=""):
     resumen = (resumen or "").replace("\n", " ").strip()
-    extra = f" Sobre: {resumen[:120]}." if resumen else ""
+    if len(resumen) > 120:
+        corte = resumen[:120].rsplit(" ", 1)[0]
+        resumen = corte + "..."
+    extra = f" Sobre: {resumen}." if resumen else ""
     return (
         "✅ Recibí tu información y la registré en tu postulación."
         f"{extra} Estoy revisándola; si falta algo te lo preguntaré aquí."
@@ -95,19 +98,33 @@ def compose_security_derivation(bloqueado=False):
         return (
             "⛔ Este ticket fue derivado a revisión del equipo y la conversación "
             "con PoloLogs quedó **bloqueada**. No podés seguir hablando con la IA "
-            "en este ticket. Un encargado continuará contigo."
+            f"en este ticket. Un encargado continuará contigo. {INSTRUCCION_REANUDAR}"
         )
     return (
         "⚠️ Tu mensaje fue derivado a revisión del equipo y la conversación "
         "con PoloLogs quedó **pausada**. No podés seguir hablando con la IA "
-        "en este ticket hasta que un encargado lo reanude."
+        f"en este ticket hasta que un encargado lo reanude. {INSTRUCCION_REANUDAR}"
     )
 
 
 def compose_takeover_ack():
     return (
         "Entendido. A partir de ahora el ticket queda en manos del equipo; "
-        "PoloLogs deja de responder automáticamente."
+        f"PoloLogs deja de responder automáticamente. {INSTRUCCION_REANUDAR}"
+    )
+
+
+INSTRUCCION_REANUDAR = (
+    "Si un administrador quiere que PoloLogs vuelva a intervenir, puede "
+    "escribir '@PoloLogs reanudar' aquí o usar /ai_reanudar en este canal."
+)
+
+
+def compose_resume_ack():
+    return (
+        "✅ Listo: PoloLogs vuelve a intervenir en este ticket. "
+        "La reanudación la hizo un administrador; si querés pausarlo de nuevo, "
+        "usá /ai_pausar en este canal."
     )
 
 
@@ -126,7 +143,7 @@ def compose_escalation(config=None, mencionar_entrevistador=True):
         mencion = f"<@&{role_id}> "
     return (
         f"{mencion}Tu postulación fue derivada a revisión del equipo. "
-        "Un encargado continuará contigo en este ticket."
+        f"Un encargado continuará contigo en este ticket. {INSTRUCCION_REANUDAR}"
     )
 
 

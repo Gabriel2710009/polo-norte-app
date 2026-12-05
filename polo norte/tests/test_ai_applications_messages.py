@@ -11,6 +11,7 @@ from services.ai_applications import actions, messages, notifications
 CONFIG = {
     "mode": "dry_run", "enabled": True, "actions_enabled": False,
     "supervisor_channel_id": 1414583118198870026,
+    "discord_reply_delay_seconds": 0,
     "min_age": 16, "min_server_days": 2, "min_weekly_hours": 5,
     "min_hours_per_opening": 1,
 }
@@ -86,6 +87,17 @@ class TestComposicion(Base):
         self.assertFalse(
             messages.validar_mensaje(texto, "ANSWER", config)[0]
         )
+
+    def test_avisos_son_didacticos_para_reanudar(self):
+        textos = (
+            messages.compose_security_derivation(True),
+            messages.compose_security_derivation(False),
+            messages.compose_takeover_ack(),
+            messages.compose_escalation({"interviewer_role_id": 1}),
+        )
+        for texto in textos:
+            with self.subTest(texto=texto[:40]):
+                self.assertIn("/ai_reanudar", texto)
 
     def test_resultado_y_derivacion(self):
         self.assertIn("etapa escrita", messages.compose_result())

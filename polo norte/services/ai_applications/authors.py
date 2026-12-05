@@ -23,6 +23,18 @@ _TOMA_CONTROL = re.compile(
 )
 
 
+_REANUDACION = re.compile(
+    r"(?:reanud[aá]|segu[ií]|contin[uú][aá]|sigue|volver\s+a\s+hablar|"
+    r"retom[aá]|activ[aá]\s+la\s+ia)\b",
+    re.IGNORECASE,
+)
+
+
+def es_reanudacion(texto):
+    """Un administrador pide explícitamente que la IA vuelva a intervenir."""
+    return bool(_REANUDACION.search(texto or ""))
+
+
 _SOLICITUD_ENTREVISTADOR = re.compile(
     r"(?:quiero|necesito|puedo|deseo|hace falta|manda|trae|llam[aá]|pasame|pasa)\s+"
     r"(?:hablar|conversation|conversar|ver|atender|alguien|un|una)?\s*"

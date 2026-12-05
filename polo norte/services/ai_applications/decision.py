@@ -27,6 +27,28 @@ def _numero(texto):
     return float(m.group(0).replace(",", ".")) if m else None
 
 
+_UNIDAD_DIAS = re.compile(
+    r"(\d+|un[oa]?)\s*(a[nñ]os?|meses?|semanas?|d[ií]as?)", re.IGNORECASE
+)
+
+
+def _dias(texto):
+    """Convierte años/meses/semanas/días a días para el requisito mínimo."""
+    m = _UNIDAD_DIAS.search(texto or "")
+    if not m:
+        return _numero(texto)
+    numero = m.group(1)
+    valor = 1.0 if numero.lower().startswith("un") else float(numero)
+    unidad = m.group(2).lower()
+    if unidad.startswith("a"):
+        return valor * 365
+    if unidad.startswith("mes"):
+        return valor * 30
+    if unidad.startswith("sem"):
+        return valor * 7
+    return valor
+
+
 def _horas_por_apertura(texto):
     """Duración de los rangos horarios detectados, en horas."""
     duraciones = []
@@ -80,7 +102,7 @@ def evaluar(campos, config, blacklist_encontrado=False, issues=None,
         else:
             regla("edad", edad >= min_age, f"edad={edad} minimo={min_age}")
 
-    dias = _numero(snap.get("tiempo_servidor", ""))
+    dias = _dias(snap.get("tiempo_servidor", ""))
     if snap.get("tiempo_servidor"):
         if dias is None:
             regla("antiguedad", False, "antiguedad no interpretable")
@@ -116,11 +138,10 @@ def evaluar(campos, config, blacklist_encontrado=False, issues=None,
             regla("horas_por_apertura", max(duraciones) > min_apertura,
                   f"max={max(duraciones)} minimo={min_apertura}")
         else:
-            regla("horas_por_apertura_formato", False, "no hay rangos interpretables")
-            preguntas.append({
-                "field": "horario",
-                "text": "Indicá tus horarios como rangos (por ejemplo 18:00-21:00) para verificar más de una hora por apertura.",
-            })
+            # La región (LATAM/ESPAÑA) se toma como contexto suficiente; la
+            # duración concreta de cada apertura se revisa en la etapa oral.
+            regla("horas_por_apertura_formato", True,
+                  "región declarada; sin rangos verificables")
     else:
         regla("horas_por_apertura", False, "sin horario")
 

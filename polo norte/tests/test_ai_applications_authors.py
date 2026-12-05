@@ -40,7 +40,7 @@ class Base(unittest.TestCase):
 
         async def responder(app_id, canal, config, texto, proposito,
                             aprobacion_validada=False, referencia=None,
-                            reply_to=None):
+                            reply_to=None, bot=None):
             self.respuestas.append({
                 "proposito": proposito, "texto": texto,
                 "referencia": referencia, "app_id": app_id,
@@ -256,6 +256,21 @@ class TestActivacionYDerivacion(Base):
         self.assertEqual(self.eventos, [])
         self.assertEqual(len(self.respuestas), 1)
         self.assertIn("<@&1307612928211554386>", self.respuestas[0]["texto"])
+
+    def test_admin_puede_reanudar_escribiendo_al_bot(self):
+        mensaje = self._mensaje(
+            self._autor(333, admin=True), mencion=True,
+            contenido="@PoloLogs reanudar, seguí por favor",
+        )
+        with patch.object(
+            observer, "_app_del_canal",
+            return_value={"id": 1, "channel_id": "5001",
+                          "user_id": POSTULANTE, "state": "BLOQUEADO"},
+        ), patch.object(observer, "reanudar_ticket",
+                        new_callable=AsyncMock) as reanudar:
+            self._procesar(mensaje, es_staff=True)
+        reanudar.assert_awaited_once()
+        self.assertEqual(self.eventos, [])
 
     def test_toma_de_control_sin_activacion_se_ignora(self):
         mensaje = self._mensaje(

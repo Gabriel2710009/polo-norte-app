@@ -70,7 +70,7 @@ async def notificar_logs(bot, config, application_id, embed):
 
 async def enviar_mensaje_ticket(application_id, channel, config, contenido,
                                 proposito, aprobacion_validada=False,
-                                referencia=None, reply_to=None):
+                                referencia=None, reply_to=None, bot=None):
     """Acción allowlisted para hablar con el postulante en su ticket.
 
     En dry_run el mensaje se genera, se valida y se registra como SIMULADO,
@@ -88,6 +88,7 @@ async def enviar_mensaje_ticket(application_id, channel, config, contenido,
         },
         application_id,
         config,
+        bot=bot,
         channel=channel,
         contenido=contenido,
         proposito=proposito,
