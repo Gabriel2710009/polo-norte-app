@@ -166,7 +166,7 @@ class TestRespuestasVinculadas(Base):
         self.original.reply.assert_not_awaited()
         self.canal.send.assert_not_awaited()
         self.assertEqual(self.registros[0]["reply_message_id"], "100")
-        self.assertIn("etapa escrita", self.registros[0]["payload"])
+        self.assertIn("Postulación escrita aprobada", self.registros[0]["payload"])
 
     def test_original_de_otro_canal_se_rechaza(self):
         self.original.channel = Mock(id=9999)

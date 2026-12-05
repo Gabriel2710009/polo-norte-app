@@ -371,7 +371,8 @@ async def procesar(application_id, config, bot=None, channel=None):
         validado = all(e.get("status") != "ERROR" for e in estados.values())
         salientes["RESULT_APPROVED"] = await _hablar(
             application_id, channel, config,
-            messages.compose_result(), "RESULT_APPROVED", validado,
+            messages.compose_result(config, guild_id=app.get("guild_id")),
+            "RESULT_APPROVED", validado,
             reply_to=original_id, bot=bot,
         )
         return {"verdict": "APPROVED", "origen": origen,

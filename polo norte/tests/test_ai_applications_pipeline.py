@@ -143,7 +143,8 @@ class TestPipeline(Base):
         self.assertNotIn("ACK", propositos)
         self.assertIn("RESULT_APPROVED", propositos)
         resultado = [a for a in mensajes if "RESULT_APPROVED" in a["clave"]][0]
-        self.assertIn("etapa escrita", resultado["payload"])
+        self.assertIn("Postulación escrita aprobada", resultado["payload"])
+        self.assertIn("1381196984324456458", resultado["payload"])
         self.assertFalse(self.app["role_temp_assigned"])
         self.assertFalse(self.app["channel_renamed"])
 
@@ -277,6 +278,25 @@ class TestPipeline(Base):
         self.assertNotIn("ACK", propositos)
         texto = [a for a in mensajes if "REPLY" in a["clave"]][0]["payload"]
         self.assertEqual(texto, resultado["reply"])
+
+    def test_reply_que_adelanta_aprobacion_se_descarta(self):
+        config = dict(CONFIG, mode="live", analysis_enabled=True)
+        self.eventos = [self._evento("Edad OOC: 20")]  # faltan campos
+        resultado = {
+            "reply": "¡Todo listo! Cumplís con los requisitos mínimos.",
+            "fields": {k: {"value": None, "evidence": None}
+                       for k in extraction.CAMPOS},
+            "issues": [], "questions": [],
+            "security_flags": {"injection": False, "insult": False},
+        }
+        with patch.object(pipeline.provider, "disponible", return_value=True), \
+             patch.object(pipeline.provider, "analyze", new_callable=AsyncMock,
+                          return_value={"ok": True, "data": resultado}):
+            self._run(pipeline.procesar(1, config))
+        mensajes = [a for a in self.acciones if a["type"] == "SEND_TICKET_MESSAGE"]
+        textos = [a["payload"] for a in mensajes]
+        self.assertFalse(any("Todo listo" in t for t in textos))
+        self.assertFalse(any("REPLY" in a["clave"] for a in mensajes))
 
     def test_saludo_sin_modelo_usa_fallback_conversacional(self):
         config = dict(CONFIG, mode="live", analysis_enabled=True)

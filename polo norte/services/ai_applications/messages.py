@@ -12,6 +12,7 @@ PROPOSITOS = (
     "RESULT_APPROVED", "ESCALATION",
 )
 
+_URL = re.compile(r"https?://\S+")
 _ID_INTERNO = re.compile(r"\b\d{15,20}\b")
 _MENCION = re.compile(r"<@[&!]?\d+>")
 _PROHIBIDAS = re.compile(
@@ -21,7 +22,12 @@ _PROHIBIDAS = re.compile(
     re.IGNORECASE,
 )
 _RECHAZO = re.compile(r"rechazad|no apto|no cumples", re.IGNORECASE)
-_APROBACION = re.compile(r"aprobad|aceptad", re.IGNORECASE)
+_APROBACION = re.compile(
+    r"aprobad|aceptad|todo listo|cumpl[ií]s con los requisitos|"
+    r"cumples con los requisitos|felicitaciones|felicidades|"
+    r"bienvenid[oa] al equipo|est[aá]s dentro",
+    re.IGNORECASE,
+)
 
 
 class MensajeInvalido(Exception):
@@ -128,10 +134,23 @@ def compose_resume_ack():
     )
 
 
-def compose_result():
+def compose_result(config=None, guild_id=0):
+    """Mensaje de aprobación de la etapa escrita con las normativas."""
+    config = config or {}
+    solicitar = config.get("solicitar_entrevista_channel_id", 1381196984324456458)
+    normativas = config.get(
+        "normativas_channel_ids", [1307595355721961563, 1396043126233104404]
+    )
+    # Fallback al guild de Polo Norte solo si no se recibió el real.
+    guild = guild_id or config.get("guild_id") or 1305788361679573022
+    base = f"https://discord.com/channels/{guild}"
+    enlaces = [f"• Solicitar entrevista: {base}/{solicitar}"]
+    enlaces += [f"• Normativas: {base}/{canal}" for canal in normativas]
     return (
-        "✅ La etapa escrita de tu postulación quedó aprobada. "
-        "El siguiente paso es la entrevista oral con el equipo."
+        "✅ **Postulación escrita aprobada.**\n"
+        "Estudiá las normativas y solicitá entrevista en un plazo de **48 horas** "
+        "etiquetando al rol de entrevistador en tu canal correspondiente:\n"
+        + "\n".join(enlaces)
     )
 
 
@@ -155,7 +174,9 @@ def validar_mensaje(contenido, proposito, config=None, aprobacion_validada=False
         return False, "contenido_vacio"
     if len(contenido) > int((config or {}).get("max_outbound_chars", 1200)):
         return False, "contenido_demasiado_largo"
-    contenido_a_revisar = contenido
+    # Los enlaces a canales del servidor contienen snowflakes públicos:
+    # se excluyen del control de IDs antes de validar.
+    contenido_a_revisar = _URL.sub(" ", contenido)
     if _MENCION.search(contenido):
         permitido = (
             proposito == "ESCALATION"
@@ -166,7 +187,7 @@ def validar_mensaje(contenido, proposito, config=None, aprobacion_validada=False
             return False, "mencion_no_autorizada"
         # La mención autorizada es información pública del servidor, no un ID
         # interno filtrado.
-        contenido_a_revisar = _MENCION.sub("", contenido)
+        contenido_a_revisar = _MENCION.sub(" ", contenido_a_revisar)
     if _ID_INTERNO.search(contenido_a_revisar):
         return False, "id_interno"
     if _PROHIBIDAS.search(contenido):

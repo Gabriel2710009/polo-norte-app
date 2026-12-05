@@ -100,9 +100,36 @@ class TestComposicion(Base):
                 self.assertIn("/ai_reanudar", texto)
 
     def test_resultado_y_derivacion(self):
-        self.assertIn("etapa escrita", messages.compose_result())
+        self.assertIn("Postulación escrita aprobada", messages.compose_result())
         self.assertIn("derivada", messages.compose_escalation())
         self.assertNotIn("rechazad", messages.compose_escalation().lower())
+
+    def test_resultado_incluye_normativas_y_canal_de_entrevista(self):
+        texto = messages.compose_result({}, guild_id=1305788361679573022)
+        self.assertIn("1381196984324456458", texto)
+        self.assertIn("1307595355721961563", texto)
+        self.assertIn("1396043126233104404", texto)
+        self.assertIn("48 horas", texto)
+        self.assertIn("entrevistador", texto)
+        ok, razon = messages.validar_mensaje(
+            texto, "RESULT_APPROVED", {}, aprobacion_validada=True
+        )
+        self.assertTrue(ok, razon)
+
+    def test_resultado_sin_validacion_no_se_permite(self):
+        texto = messages.compose_result({}, guild_id=1)
+        ok, razon = messages.validar_mensaje(texto, "RESULT_APPROVED", {}, False)
+        self.assertFalse(ok)
+
+    def test_reply_no_puede_adelantar_aprobacion(self):
+        for texto in (
+            "¡Hola Gabriel! Ya tenemos todos los datos. ¡Todo listo por nuestra parte!",
+            "Cumplís con los requisitos mínimos, felicitaciones",
+        ):
+            with self.subTest(texto=texto):
+                ok, razon = messages.validar_mensaje(texto, "REPLY", {})
+                self.assertFalse(ok)
+                self.assertEqual(razon, "aprobacion_no_validada")
 
 
 class TestValidacion(Base):
