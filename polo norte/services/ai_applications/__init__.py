@@ -8,12 +8,12 @@ quedan simuladas.
 from services.ai_applications import (
     actions, authors, conversation, decision, events, extraction, lifecycle,
     messages, notifications,
-    observer, pipeline, prompts, provider, retention, security,
+    observer, pipeline, prompts, provider, retention, security, tools,
 )
 
 __all__ = [
     "actions", "authors", "conversation", "decision", "events", "extraction",
     "lifecycle", "messages",
     "notifications", "observer", "pipeline", "prompts", "provider",
-    "retention", "security",
+    "retention", "security", "tools",
 ]

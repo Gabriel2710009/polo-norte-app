@@ -18,8 +18,8 @@ import discord
 
 from database import ai_applications_db
 from services.ai_applications import (
-    authors, conversation, events, messages, notifications, pipeline, retention,
-    security,
+    authors, conversation, events, messages, notifications, pipeline, provider,
+    retention, security,
 )
 from utils import config_manager
 
@@ -642,15 +642,40 @@ async def _responder_mencion(app, message):
         getattr(autor, "display_name", None) or getattr(autor, "name", None)
         if autor is not None else None
     )
-    try:
+    contexto = _contexto_ticket(app)
+    texto = None
+    if _config.get("analysis_enabled", False) and provider.disponible(_config):
+        respuesta = await provider.chat(
+            {
+                "interlocutor": {
+                    "nombre": nombre,
+                    "es_staff": staff,
+                    "es_postulante": False,
+                },
+                "contexto": contexto,
+                "mensaje": contenido[:1500],
+            },
+            _config,
+            conversation.SYSTEM_CHAT_PROMPT,
+        )
+        if respuesta.get("ok"):
+            candidato = respuesta["reply"]
+            ok, razon = messages.validar_mensaje(candidato, "ANSWER", _config)
+            if ok:
+                texto = candidato
+            else:
+                logger.warning("[AI] chat_rechazado razon=%s", razon)
+    if not texto:
         texto = conversation.fallback_reply(
             contenido, _config,
             interlocutor={
                 "nombre": nombre,
                 "categoria": "STAFF" if staff else "TERCERO",
             },
-            contexto=_contexto_ticket(app),
+            contexto=contexto,
         ) or messages.compose_answer(contenido, _config)
+
+    try:
         resultado = await notifications.enviar_mensaje_ticket(
             app["id"], getattr(message, "channel", None), _config,
             texto, "ANSWER",

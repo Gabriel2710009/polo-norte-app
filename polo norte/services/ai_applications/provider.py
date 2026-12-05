@@ -59,26 +59,23 @@ def _peticion(req, timeout):
         return json.loads(respuesta.read().decode("utf-8"))
 
 
-async def analyze(payload, config, system_prompt=None):
-    """Devuelve {"ok": bool, "data": dict|None, "error": str|None}."""
-    if not disponible(config):
-        return {"ok": False, "data": None, "error": "PROVEEDOR_NO_DISPONIBLE"}
+def _normalizar_contenido(mensaje):
+    contenido = mensaje.get("content")
+    if contenido is None:
+        contenido = mensaje.get("reasoning_content") or mensaje.get("reasoning")
+    if isinstance(contenido, list):
+        contenido = "".join(
+            parte.get("text", "") if isinstance(parte, dict) else str(parte)
+            for parte in contenido
+        )
+    elif isinstance(contenido, dict):
+        contenido = json.dumps(contenido, ensure_ascii=False)
+    return contenido
 
-    try:
-        _controlar_presupuesto(config)
-    except ProviderError as e:
-        return {"ok": False, "data": None, "error": str(e)}
+
+async def _completar(cuerpo, config):
+    """POST al endpoint con reintentos. Devuelve (mensaje, tokens)."""
     url = f"{str(config['nvidia_endpoint']).rstrip('/')}/chat/completions"
-    cuerpo = {
-        "model": config["model"],
-        "messages": [
-            {"role": "system", "content": system_prompt or prompts.SYSTEM_PROMPT},
-            {"role": "user", "content": prompts.serializar(payload)},
-        ],
-        "temperature": 0,
-        "max_tokens": int(config.get("max_output_tokens", 700)),
-        "response_format": {"type": "json_object"},
-    }
     datos = json.dumps(cuerpo, ensure_ascii=False).encode("utf-8")
     cabeceras = {
         "Content-Type": "application/json",
@@ -87,34 +84,19 @@ async def analyze(payload, config, system_prompt=None):
     intentos = max(0, int(config.get("max_retries", 2)))
     timeout = float(config.get("request_timeout_seconds", 20))
     ultimo = None
-
     for intento in range(intentos + 1):
         _uso["llamadas"] += 1
         try:
             req = urllib_request.Request(url, data=datos, headers=cabeceras, method="POST")
             crudo = await asyncio.to_thread(_peticion, req, timeout)
             mensaje = crudo["choices"][0]["message"]
-            contenido = mensaje.get("content")
-            if contenido is None:
-                contenido = mensaje.get("reasoning_content") or mensaje.get("reasoning")
-            if isinstance(contenido, list):
-                contenido = "".join(
-                    parte.get("text", "") if isinstance(parte, dict) else str(parte)
-                    for parte in contenido
-                )
-            elif isinstance(contenido, dict):
-                contenido = json.dumps(contenido, ensure_ascii=False)
-            resultado = _extraer_json(contenido)
-            valido, error = validar_resultado(resultado)
-            if not valido:
-                raise ProviderError(f"SCHEMA_INVALIDO: {error}")
             tokens = (crudo.get("usage") or {}).get("total_tokens", 0)
             _uso["tokens"] += int(tokens or 0)
             logger.info(
                 "[AI] respuesta_recibida model=%s intento=%s tokens=%s",
                 config["model"], intento + 1, tokens,
             )
-            return {"ok": True, "data": resultado, "error": None}
+            return mensaje, tokens
         except urllib_error.HTTPError as e:
             ultimo = f"HTTP_{e.code}"
             if e.code not in (429, 500, 502, 503, 504) or intento == intentos:
@@ -125,9 +107,133 @@ async def analyze(payload, config, system_prompt=None):
             if intento == intentos:
                 break
             await asyncio.sleep(min(2 ** intento, 8))
+    raise ProviderError(ultimo or "ERROR_DESCONOCIDO")
 
-    logger.warning("[AI] proveedor_no_disponible error=%s", ultimo)
-    return {"ok": False, "data": None, "error": ultimo or "ERROR_DESCONOCIDO"}
+
+def _resultado_tool_calls(nativos):
+    """Convierte tool_calls nativos al esquema interno del pipeline."""
+    llamadas = []
+    for llamada in nativos or []:
+        funcion = llamada.get("function") or {}
+        try:
+            args = json.loads(funcion.get("arguments") or "{}")
+        except (TypeError, ValueError):
+            args = {}
+        llamadas.append({
+            "name": funcion.get("name"),
+            "arguments": args if isinstance(args, dict) else {},
+        })
+    return {
+        "tool_calls": llamadas,
+        "reply": None,
+        "fields": {
+            clave: {"value": None, "evidence": None}
+            for clave in prompts.CAMPOS
+        },
+        "issues": [],
+        "questions": [],
+        "security_flags": {"injection": False, "insult": False, "details": None},
+        "summary": "",
+    }
+
+
+async def analyze(payload, config, system_prompt=None, tools=None):
+    """Devuelve {"ok": bool, "data": dict|None, "error": str|None}."""
+    if not disponible(config):
+        return {"ok": False, "data": None, "error": "PROVEEDOR_NO_DISPONIBLE"}
+    try:
+        _controlar_presupuesto(config)
+        cuerpo = {
+            "model": config["model"],
+            "messages": [
+                {"role": "system", "content": system_prompt or prompts.SYSTEM_PROMPT},
+                {"role": "user", "content": prompts.serializar(payload)},
+            ],
+            "temperature": 0,
+            "max_tokens": int(config.get("max_output_tokens", 900)),
+            "response_format": {"type": "json_object"},
+        }
+        if tools:
+            cuerpo["tools"] = tools
+            cuerpo["tool_choice"] = "auto"
+        mensaje, _ = await _completar(cuerpo, config)
+
+        nativos = mensaje.get("tool_calls") or []
+        if nativos:
+            logger.info("[AI] tool_calls_nativos total=%s", len(nativos))
+            return {
+                "ok": True,
+                "data": _resultado_tool_calls(nativos),
+                "native_tool_calls": nativos,
+                "error": None,
+            }
+
+        contenido = _normalizar_contenido(mensaje)
+        resultado = _extraer_json(contenido)
+        valido, error = validar_resultado(resultado)
+        if not valido:
+            raise ProviderError(f"SCHEMA_INVALIDO: {error}")
+        return {"ok": True, "data": resultado, "error": None}
+    except Exception as e:
+        logger.warning("[AI] proveedor_no_disponible error=%s", e)
+        return {"ok": False, "data": None, "error": str(e)}
+
+
+async def chat(payload, config, system_prompt):
+    """Conversación libre (staff/terceros). Devuelve {"ok", "reply", "error"}."""
+    if not disponible(config):
+        return {"ok": False, "reply": None, "error": "PROVEEDOR_NO_DISPONIBLE"}
+    try:
+        _controlar_presupuesto(config)
+        mensaje, _ = await _completar(
+            {
+                "model": config["model"],
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": prompts.serializar(payload)},
+                ],
+                "temperature": 0.4,
+                "max_tokens": int(config.get("max_chat_tokens", 300)),
+                "response_format": {"type": "json_object"},
+            },
+            config,
+        )
+        data = _extraer_json(_normalizar_contenido(mensaje))
+        reply = data.get("reply") if isinstance(data, dict) else None
+        if not isinstance(reply, str) or not reply.strip():
+            raise ProviderError("REPLY_VACIO")
+        return {"ok": True, "reply": reply.strip(), "error": None}
+    except Exception as e:
+        logger.warning("[AI] chat_no_disponible error=%s", e)
+        return {"ok": False, "reply": None, "error": str(e)}
+
+
+async def continuar(mensajes, config):
+    """Segunda vuelta tras ejecutar herramientas nativas.
+
+    Recibe el historial completo (system, user, assistant con tool_calls y los
+    mensajes role=tool) y devuelve el JSON final del modelo.
+    """
+    if not disponible(config):
+        return {"ok": False, "data": None, "error": "PROVEEDOR_NO_DISPONIBLE"}
+    try:
+        _controlar_presupuesto(config)
+        mensaje, _ = await _completar(
+            {
+                "model": config["model"],
+                "messages": mensajes,
+                "temperature": 0,
+                "max_tokens": int(config.get("max_output_tokens", 900)),
+                "response_format": {"type": "json_object"},
+            },
+            config,
+        )
+        contenido = _normalizar_contenido(mensaje)
+        data = _extraer_json(contenido)
+        return {"ok": True, "data": data, "error": None}
+    except Exception as e:
+        logger.warning("[AI] continuacion_no_disponible error=%s", e)
+        return {"ok": False, "data": None, "error": str(e)}
 
 
 def uso():

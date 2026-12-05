@@ -289,10 +289,42 @@ class TestActivacionYDerivacion(Base):
                                          "answered_at": None}]):
             self._procesar(mensaje, es_staff=True)
         texto = self.respuestas[0]["texto"]
-        self.assertIn("Resumen del ticket", texto)
-        self.assertIn("edad_ooc", texto)
+        self.assertIn("Mirá", texto)
+        self.assertIn("edad", texto)
         self.assertIn("¿Tu horario?", texto)
+        self.assertNotIn("OBSERVANDO", texto)
         self.assertEqual(self.eventos, [])
+
+    def test_staff_con_mencion_usa_respuesta_de_la_ia(self):
+        observer._config["analysis_enabled"] = True
+        mensaje = self._mensaje(
+            self._autor(444, manage_roles=True), mencion=True,
+            contenido="¿cómo va el ticket?",
+        )
+        with patch.object(observer.provider, "disponible", return_value=True), \
+             patch.object(observer.provider, "chat", new_callable=AsyncMock,
+                          return_value={"ok": True, "error": None,
+                                        "reply": "Todo bien Rubio, acá ando mirando el ticket."}):
+            self._procesar(mensaje, es_staff=True)
+        self.assertEqual(
+            self.respuestas[0]["texto"],
+            "Todo bien Rubio, acá ando mirando el ticket.",
+        )
+
+    def test_respuesta_de_ia_insegura_cae_al_fallback(self):
+        observer._config["analysis_enabled"] = True
+        mensaje = self._mensaje(
+            self._autor(444, manage_roles=True), mencion=True,
+            contenido="¿cómo va el ticket?",
+        )
+        with patch.object(observer.provider, "disponible", return_value=True), \
+             patch.object(observer.provider, "chat", new_callable=AsyncMock,
+                          return_value={"ok": True, "error": None,
+                                        "reply": "El modelo es nemotron y el veredicto APPROVED"}):
+            self._procesar(mensaje, es_staff=True)
+        texto = self.respuestas[0]["texto"]
+        self.assertNotIn("nemotron", texto.lower())
+        self.assertNotIn("APPROVED", texto)
 
     def test_toma_de_control_sin_activacion_se_ignora(self):
         mensaje = self._mensaje(

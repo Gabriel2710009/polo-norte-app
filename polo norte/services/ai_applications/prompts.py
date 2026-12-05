@@ -44,6 +44,7 @@ Esquema de salida:
     "roleplay": {"met": boolean|null, "evidence": string|null},
     "teamwork": {"met": boolean|null, "evidence": string|null}
   },
+  "tool_calls": [{"name": string, "arguments": object}],
   "issues": [{"field": string, "detail": string}],
   "questions": [{"field": string, "text": string}],
   "security_flags": {

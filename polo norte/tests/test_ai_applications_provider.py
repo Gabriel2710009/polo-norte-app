@@ -127,6 +127,72 @@ class TestProveedor(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertEqual(res["error"], "PRESUPUESTO_DIARIO_AGOTADO")
 
+    def test_tool_calling_nativo_se_normaliza(self):
+        nativo = {
+            "id": "call_1", "type": "function",
+            "function": {"name": "get_ticket_context", "arguments": "{}"},
+        }
+        cuerpo = json.dumps({
+            "choices": [{"message": {"content": None, "tool_calls": [nativo]}}],
+            "usage": {"total_tokens": 5},
+        }).encode("utf-8")
+
+        class _R:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return cuerpo
+
+        captured = {}
+
+        def urlopen(req, timeout=None):
+            captured["cuerpo"] = json.loads(req.data.decode("utf-8"))
+            return _R()
+
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake-key"}, clear=False), \
+             patch("urllib.request.urlopen", side_effect=urlopen):
+            res = asyncio.run(provider.analyze(
+                {"mensajes": "x"}, CONFIG, tools=[{"type": "function"}]
+            ))
+        self.assertTrue(res["ok"], res["error"])
+        self.assertEqual(res["native_tool_calls"], [nativo])
+        self.assertEqual(
+            res["data"]["tool_calls"],
+            [{"name": "get_ticket_context", "arguments": {}}],
+        )
+        self.assertIn("tools", captured["cuerpo"])
+        self.assertEqual(captured["cuerpo"]["tool_choice"], "auto")
+
+    def test_continuar_parsea_reply(self):
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake-key"}, clear=False), \
+             patch("urllib.request.urlopen",
+                   return_value=_respuesta('{"reply": "contexto listo"}')):
+            res = asyncio.run(provider.continuar(
+                [{"role": "user", "content": "x"}], CONFIG
+            ))
+        self.assertTrue(res["ok"], res["error"])
+        self.assertEqual(res["data"]["reply"], "contexto listo")
+
+    def test_chat_devuelve_reply(self):
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake-key"}, clear=False), \
+             patch("urllib.request.urlopen",
+                   return_value=_respuesta('{"reply": "Todo bien, acá ando."}')):
+            res = asyncio.run(provider.chat({"mensaje": "hola"}, CONFIG, "sys"))
+        self.assertTrue(res["ok"], res["error"])
+        self.assertEqual(res["reply"], "Todo bien, acá ando.")
+
+    def test_chat_reply_vacio_es_error(self):
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake-key"}, clear=False), \
+             patch("urllib.request.urlopen", return_value=_respuesta('{"reply": ""}')):
+            res = asyncio.run(provider.chat({"mensaje": "hola"}, CONFIG, "sys"))
+        self.assertFalse(res["ok"])
+
+    def test_chat_sin_api_key_no_llama(self):
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": ""}, clear=False), \
+             patch("urllib.request.urlopen", side_effect=AssertionError("HTTP")):
+            res = asyncio.run(provider.chat({"mensaje": "hola"}, CONFIG, "sys"))
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["error"], "PROVEEDOR_NO_DISPONIBLE")
+
     def test_url_y_modelo_correctos(self):
         capturas = {}
 

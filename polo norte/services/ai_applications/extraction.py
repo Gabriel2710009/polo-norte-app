@@ -212,6 +212,21 @@ def extraer_de_texto(texto):
     }
 
 
+def extraer_de_eventos(eventos):
+    """Extrae mensaje por mensaje: la respuesta más reciente gana.
+
+    Analizar el texto concatenado tomaba la primera aparición de cada campo
+    y descartaba correcciones posteriores del postulante.
+    """
+    acumulado = {}
+    for evento in eventos or []:
+        parcial = extraer_de_texto(evento.get("content") or "")
+        for clave, campo in (parcial.get("fields") or {}).items():
+            if campo.get("value"):
+                acumulado[clave] = campo
+    return acumulado
+
+
 def _pregunta_por_campo(clave):
     preguntas = {
         "edad_ooc": "¿Cuál es tu edad OOC?",

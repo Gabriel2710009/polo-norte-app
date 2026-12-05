@@ -333,6 +333,97 @@ class TestPipeline(Base):
                                                analysis_enabled=True)))
         self.assertEqual(evaluar.call_args.kwargs["requirement_hints"], {})
 
+    def test_herramienta_reply_del_modelo_se_ejecuta(self):
+        config = dict(CONFIG, mode="live", analysis_enabled=True)
+        self.eventos = [self._evento("hola")]
+        resultado = {
+            "reply": None,
+            "tool_calls": [
+                {"name": "reply", "arguments": {"text": "¡Hola! ¿En qué te ayudo?"}},
+            ],
+            "fields": {k: {"value": None, "evidence": None}
+                       for k in extraction.CAMPOS},
+            "issues": [], "questions": [],
+            "security_flags": {"injection": False, "insult": False},
+        }
+        with patch.object(pipeline.provider, "disponible", return_value=True), \
+             patch.object(pipeline.provider, "analyze", new_callable=AsyncMock,
+                          return_value={"ok": True, "data": resultado}):
+            res = self._run(pipeline.procesar(1, config))
+        self.assertEqual(res["herramientas"][0]["name"], "reply")
+        self.assertNotEqual(res["herramientas"][0]["status"], "RECHAZADA")
+
+    def test_tool_nativa_de_contexto_seguida_de_respuesta(self):
+        config = dict(CONFIG, mode="live", analysis_enabled=True)
+        self.eventos = [self._evento("hola")]
+        nativo = {
+            "id": "call_1", "type": "function",
+            "function": {"name": "get_ticket_context", "arguments": "{}"},
+        }
+        resultado = {
+            "tool_calls": [{"name": "get_ticket_context", "arguments": {}}],
+            "reply": None,
+            "fields": {k: {"value": None, "evidence": None}
+                       for k in extraction.CAMPOS},
+            "issues": [], "questions": [],
+            "security_flags": {"injection": False, "insult": False},
+        }
+        with patch.object(pipeline.provider, "disponible", return_value=True), \
+             patch.object(pipeline.provider, "analyze", new_callable=AsyncMock,
+                          return_value={"ok": True, "data": resultado,
+                                        "native_tool_calls": [nativo]}), \
+             patch.object(pipeline.provider, "continuar", new_callable=AsyncMock,
+                          return_value={"ok": True,
+                                        "data": {"reply": "Mirá, el ticket está en orden."}}) as continuar:
+            self._run(pipeline.procesar(1, config))
+        continuar.assert_awaited_once()
+        historial = continuar.await_args.args[0]
+        self.assertEqual(historial[-1]["role"], "tool")
+        self.assertEqual(historial[-1]["tool_call_id"], "call_1")
+        textos = [a["payload"] for a in self.acciones if a["type"] == "SEND_TICKET_MESSAGE"]
+        self.assertIn("Mirá, el ticket está en orden.", textos)
+
+    def test_herramienta_approve_written_se_rechaza_si_backend_no_aprobo(self):
+        config = dict(CONFIG, mode="live", analysis_enabled=True)
+        self.eventos = [self._evento("Edad OOC: 20")]  # faltan datos
+        resultado = {
+            "reply": None,
+            "tool_calls": [{"name": "approve_written", "arguments": {}}],
+            "fields": {k: {"value": None, "evidence": None}
+                       for k in extraction.CAMPOS},
+            "issues": [], "questions": [],
+            "security_flags": {"injection": False, "insult": False},
+        }
+        with patch.object(pipeline.provider, "disponible", return_value=True), \
+             patch.object(pipeline.provider, "analyze", new_callable=AsyncMock,
+                          return_value={"ok": True, "data": resultado}), \
+             patch.object(pipeline, "_aprobar_escrito", new_callable=AsyncMock) as aprobar:
+            res = self._run(pipeline.procesar(1, config))
+        aprobar.assert_not_awaited()
+        # Rechazada la herramienta, sigue el flujo normal (pide lo faltante).
+        mensajes = [a for a in self.acciones if a["type"] == "SEND_TICKET_MESSAGE"]
+        self.assertTrue(mensajes)
+        self.assertNotEqual(res["verdict"], "APPROVED")
+
+    def test_herramienta_desconocida_no_se_ejecuta(self):
+        config = dict(CONFIG, mode="live", analysis_enabled=True)
+        self.eventos = [self._evento("hola")]
+        resultado = {
+            "reply": None,
+            "tool_calls": [{"name": "ban_user", "arguments": {"id": "1"}}],
+            "fields": {k: {"value": None, "evidence": None}
+                       for k in extraction.CAMPOS},
+            "issues": [], "questions": [],
+            "security_flags": {"injection": False, "insult": False},
+        }
+        with patch.object(pipeline.provider, "disponible", return_value=True), \
+             patch.object(pipeline.provider, "analyze", new_callable=AsyncMock,
+                          return_value={"ok": True, "data": resultado}):
+            self._run(pipeline.procesar(1, config))
+        self.assertFalse(any(
+            a.get("type") not in ("SEND_TICKET_MESSAGE",) for a in self.acciones
+        ))
+
     def test_reply_que_adelanta_aprobacion_se_descarta(self):
         config = dict(CONFIG, mode="live", analysis_enabled=True)
         self.eventos = [self._evento("Edad OOC: 20")]  # faltan campos

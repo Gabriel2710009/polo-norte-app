@@ -160,6 +160,8 @@ DEFAULT_AI_APPLICATIONS_CONFIG = {
     "max_retries": 4,
     "provider_failure_limit": 3,
     "typing_enabled": True,
+    "tools_enabled": True,
+    "max_chat_tokens": 300,
     "max_input_chars": 6000,
     "max_outbound_chars": 1200,
     "ack_enabled": True,

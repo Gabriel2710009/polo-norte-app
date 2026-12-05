@@ -6,13 +6,14 @@ En dry_run no se llama al modelo y ninguna acción llega a Discord.
 """
 
 import hashlib
+import json
 import logging
 from datetime import datetime, timezone
 
 from database import ai_applications_db as db
 from services.ai_applications import (
     actions, conversation, decision as decision_module, extraction, messages,
-    notifications, prompts, provider, security,
+    notifications, prompts, provider, security, tools,
 )
 
 logger = logging.getLogger("AIApplicationsPipeline")
@@ -26,6 +27,16 @@ def _eventos_autorizados(eventos):
         if (e.get("autor_categoria") or "POSTULANTE") in permitidos
         and not e.get("author_is_staff")
     ]
+
+
+def _extraer_conversacion(eventos):
+    """Fallback determinista sobre la conversación, mensaje por mensaje."""
+    return {
+        "fields": extraction.extraer_de_eventos(eventos),
+        "issues": [],
+        "questions": [],
+        "security_flags": {"injection": False, "insult": False, "details": None},
+    }
 
 
 def _texto_eventos(eventos):
@@ -169,28 +180,29 @@ async def procesar(application_id, config, bot=None, channel=None):
     fallos_proveedor = int(app.get("provider_failures") or 0)
     if usar_modelo:
         respuesta = await provider.analyze(
-            payload, config, system_prompt=conversation.SYSTEM_PROMPT
+            payload, config, system_prompt=conversation.SYSTEM_PROMPT,
+            tools=tools.to_openai() if config.get("tools_enabled", True) else None,
         )
         if respuesta.get("ok"):
             fallos_proveedor = 0
-            resultado = respuesta.get("data") or extraction.extraer_de_texto(texto)
+            resultado = respuesta.get("data") or _extraer_conversacion(eventos)
             origen = "modelo"
         else:
             fallos_proveedor += 1
-            resultado = extraction.extraer_de_texto(texto)
+            resultado = _extraer_conversacion(eventos)
             origen = "fallback"
             logger.warning(
                 "[AI] proveedor_fallo app=%s intentos_fallidos=%s error=%s",
                 application_id, fallos_proveedor, respuesta.get("error"),
             )
     else:
-        resultado = extraction.extraer_de_texto(texto)
+        resultado = _extraer_conversacion(eventos)
         origen = "fallback"
 
     valido, error_schema = conversation.validar_respuesta(resultado, config)
     if not valido:
         logger.warning("[AI] respuesta_conversacional_invalida error=%s", error_schema)
-        resultado = extraction.extraer_de_texto(texto)
+        resultado = _extraer_conversacion(eventos)
         resultado["reply"] = None
         origen = "fallback"
 
@@ -311,6 +323,31 @@ async def procesar(application_id, config, bot=None, channel=None):
                 "motivo": "proveedor_no_disponible",
                 "mensajes": {"ESCALATION": aviso}}
 
+    # El modelo puede pedir herramientas de la lista cerrada; el backend
+    # valida estado, allowlist y requisitos antes de ejecutar cada una.
+    nativos = respuesta.get("native_tool_calls") if usar_modelo else None
+    herramientas = tools.parse_tool_calls(resultado) if usar_modelo else []
+    if herramientas and config.get("tools_enabled", True):
+        salida = await _ejecutar_herramientas(
+            application_id, herramientas, app, res, config, bot, channel,
+            original_id, campos, preguntas_previas,
+        )
+        ejecutadas = [item for item in salida if item.get("status") != "RECHAZADA"]
+        if ejecutadas:
+            # Solo si no hubo acción con efecto se pide al modelo redactar con
+            # el resultado de las herramientas (p. ej. get_ticket_context).
+            hubo_accion = any(
+                item.get("name") in ("reply", "ask", "escalate", "approve_written")
+                for item in ejecutadas
+            )
+            if nativos and not hubo_accion:
+                await _seguimiento_nativo(
+                    application_id, nativos, salida, payload, config,
+                    channel, original_id, bot,
+                )
+            return {"verdict": res["verdict"], "origen": origen,
+                    "herramientas": salida}
+
     salientes = {}
     con_contenido = [e for e in eventos if (e.get("content") or "").strip()]
     ultimo_contenido = con_contenido[-1].get("content", "") if con_contenido else ""
@@ -344,60 +381,9 @@ async def procesar(application_id, config, bot=None, channel=None):
             )
 
     if res["verdict"] == "APPROVED":
-        miembro = None
-        if bot is not None:
-            guild = bot.get_guild(int(app.get("guild_id") or 0))
-            if guild is not None and app.get("user_id"):
-                miembro = guild.get_member(int(app["user_id"]))
-
-        modo = str(config.get("mode", "dry_run")).lower()
-        if modo == "live" and config.get("actions_enabled") and miembro is None:
-            db.actualizar_aplicacion(application_id, state="HUMAN_REVIEW")
-            aviso = await _hablar(
-                application_id, channel, config,
-                messages.compose_escalation(config), "ESCALATION",
-                referencia=f"miembro:{application_id}", reply_to=original_id, bot=bot,
-            )
-            await notifications.notificar_logs(
-                bot, config, application_id,
-                notifications.embed_decision(
-                    application_id,
-                    {"verdict": "HUMAN_REVIEW",
-                     "reasons": ["No se pudo resolver al postulante para asignar el rol"]},
-                    app.get("channel_id"),
-                ),
-            )
-            return {"verdict": "HUMAN_REVIEW", "origen": origen,
-                    "motivo": "postulante_no_resuelto",
-                    "mensajes": {"ESCALATION": aviso}}
-
-        planes = actions.preparar_aprobacion(application_id, config)
-        estados = {}
-        for i, plan in enumerate(planes):
-            plan["step"] = str(i)
-            estados[plan["action_type"]] = await actions.ejecutar(
-                plan, application_id, config, bot=bot, member=miembro,
-                channel=channel, embed=notifications.embed_decision(
-                    application_id, res, app.get("channel_id")
-                ),
-                motivo="Aprobación etapa escrita AI Applications",
-            )
-        db.actualizar_aplicacion(
-            application_id,
-            role_temp_assigned=estados.get("ASSIGN_ROLE", {}).get("status") == "EJECUTADO",
-            channel_renamed=estados.get("RENAME_CHANNEL", {}).get("status") == "EJECUTADO",
+        return await _aprobar_escrito(
+            application_id, app, res, config, bot, channel, origen, original_id
         )
-        # Solo se comunica la aprobación si el backend la validó y ninguna
-        # acción preparada terminó en error.
-        validado = all(e.get("status") != "ERROR" for e in estados.values())
-        salientes["RESULT_APPROVED"] = await _hablar(
-            application_id, channel, config,
-            messages.compose_result(config, guild_id=app.get("guild_id")),
-            "RESULT_APPROVED", validado,
-            reply_to=original_id, bot=bot,
-        )
-        return {"verdict": "APPROVED", "origen": origen,
-                "acciones": estados, "mensajes": salientes}
 
     # Preguntas: como máximo las configuradas, sin repetir y sin rechazo.
     if res["verdict"] == "HUMAN_REVIEW" or not nuevas or intentos >= limite:
@@ -483,3 +469,178 @@ async def procesar(application_id, config, bot=None, channel=None):
         "preguntas": enviadas, "missing": res["missing"],
         "mensajes": salientes,
     }
+
+
+async def _seguimiento_nativo(application_id, nativos, salida, payload,
+                              config, channel, original_id, bot):
+    """Devuelve al modelo el resultado de las herramientas y publica su reply."""
+    historial = [
+        {"role": "system", "content": conversation.SYSTEM_PROMPT},
+        {"role": "user", "content": prompts.serializar(payload)},
+        {"role": "assistant", "content": None, "tool_calls": nativos},
+    ]
+    for llamada, item in zip(nativos, salida):
+        historial.append({
+            "role": "tool",
+            "tool_call_id": llamada.get("id"),
+            "content": json.dumps(
+                {"herramienta": item.get("name"), "resultado": item},
+                ensure_ascii=False, default=str,
+            ),
+        })
+    respuesta = await provider.continuar(historial, config)
+    reply = (respuesta.get("data") or {}).get("reply") if respuesta.get("ok") else None
+    if not isinstance(reply, str) or not reply.strip():
+        return None
+    ok, razon = messages.validar_mensaje(reply, "REPLY", config)
+    if not ok:
+        logger.warning("[AI] seguimiento_rechazado razon=%s", razon)
+        return None
+    return await _hablar(
+        application_id, channel, config, reply, "REPLY",
+        reply_to=original_id, bot=bot,
+    )
+
+
+async def _aprobar_escrito(application_id, app, res, config, bot, channel,
+                           origen, original_id):
+    """Aprobación de la etapa escrita: nunca llama a `ejecutar_aprobacion`."""
+    salientes = {}
+    miembro = None
+    if bot is not None:
+        guild = bot.get_guild(int(app.get("guild_id") or 0))
+        if guild is not None and app.get("user_id"):
+            miembro = guild.get_member(int(app["user_id"]))
+
+    modo = str(config.get("mode", "dry_run")).lower()
+    if modo == "live" and config.get("actions_enabled") and miembro is None:
+        db.actualizar_aplicacion(application_id, state="HUMAN_REVIEW")
+        aviso = await _hablar(
+            application_id, channel, config,
+            messages.compose_escalation(config), "ESCALATION",
+            referencia=f"miembro:{application_id}", reply_to=original_id, bot=bot,
+        )
+        await notifications.notificar_logs(
+            bot, config, application_id,
+            notifications.embed_decision(
+                application_id,
+                {"verdict": "HUMAN_REVIEW",
+                 "reasons": ["No se pudo resolver al postulante para asignar el rol"]},
+                app.get("channel_id"),
+            ),
+        )
+        return {"verdict": "HUMAN_REVIEW", "origen": origen,
+                "motivo": "postulante_no_resuelto",
+                "mensajes": {"ESCALATION": aviso}}
+
+    planes = actions.preparar_aprobacion(application_id, config)
+    estados = {}
+    for i, plan in enumerate(planes):
+        plan["step"] = str(i)
+        estados[plan["action_type"]] = await actions.ejecutar(
+            plan, application_id, config, bot=bot, member=miembro,
+            channel=channel, embed=notifications.embed_decision(
+                application_id, res, app.get("channel_id")
+            ),
+            motivo="Aprobación etapa escrita AI Applications",
+        )
+    db.actualizar_aplicacion(
+        application_id,
+        role_temp_assigned=estados.get("ASSIGN_ROLE", {}).get("status") == "EJECUTADO",
+        channel_renamed=estados.get("RENAME_CHANNEL", {}).get("status") == "EJECUTADO",
+    )
+    # Solo se comunica la aprobación si el backend la validó y ninguna
+    # acción preparada terminó en error.
+    validado = all(e.get("status") != "ERROR" for e in estados.values())
+    salientes["RESULT_APPROVED"] = await _hablar(
+        application_id, channel, config,
+        messages.compose_result(config, guild_id=app.get("guild_id")),
+        "RESULT_APPROVED", validado,
+        reply_to=original_id, bot=bot,
+    )
+    return {"verdict": "APPROVED", "origen": origen,
+            "acciones": estados, "mensajes": salientes}
+
+
+async def _ejecutar_herramientas(application_id, llamadas, app, res, config,
+                                 bot, channel, original_id, campos,
+                                 preguntas_previas):
+    """Ejecuta solo herramientas de la allowlist, con validación de backend."""
+    salida = []
+    intentos = int(app.get("clarification_attempts") or 0)
+    limite = int(config.get("max_clarifications", 3))
+
+    for llamada in llamadas:
+        nombre = llamada["name"]
+        args = llamada["arguments"]
+
+        motivo = tools.motivo_rechazo(nombre, app, config)
+        if motivo:
+            salida.append({"name": nombre, "status": "RECHAZADA", "motivo": motivo})
+            continue
+
+        if nombre == "get_ticket_context":
+            salida.append({
+                "name": nombre,
+                "status": "OK",
+                "contexto": {
+                    "estado": app.get("state"),
+                    "veredicto": res.get("verdict"),
+                    "campos": extraction.snapshot(campos),
+                    "preguntas": [
+                        p.get("question_text") for p in preguntas_previas
+                    ],
+                },
+            })
+            continue
+
+        if nombre == "ask" and intentos >= limite:
+            salida.append({"name": nombre, "status": "RECHAZADA",
+                           "motivo": "limite_aclaraciones"})
+            continue
+
+        if nombre == "reply":
+            ok, razon = messages.validar_mensaje(args["text"], "REPLY", config)
+            if not ok:
+                salida.append({"name": nombre, "status": "RECHAZADA",
+                               "motivo": razon})
+                continue
+            estado = await _hablar(
+                application_id, channel, config, args["text"], "REPLY",
+                reply_to=original_id, bot=bot,
+            )
+            salida.append({"name": nombre, "status": estado.get("status")})
+        elif nombre == "ask":
+            db.registrar_pregunta(application_id, "consulta", args["text"])
+            estado = await _hablar(
+                application_id, channel, config, args["text"], "QUESTION",
+                reply_to=original_id, bot=bot,
+            )
+            intentos += 1
+            salida.append({"name": nombre, "status": estado.get("status")})
+        elif nombre == "escalate":
+            db.actualizar_aplicacion(application_id, state="HUMAN_REVIEW")
+            estado = await _hablar(
+                application_id, channel, config,
+                messages.compose_escalation(config), "ESCALATION",
+                reply_to=original_id, bot=bot,
+            )
+            salida.append({"name": nombre, "status": estado.get("status")})
+        elif nombre == "approve_written":
+            # Revalidación del backend: las reglas ya dieron APPROVED.
+            if res.get("verdict") != "APPROVED":
+                salida.append({"name": nombre, "status": "RECHAZADA",
+                               "motivo": "requisitos_no_cumplidos"})
+                continue
+            resultado = await _aprobar_escrito(
+                application_id, app, res, config, bot, channel,
+                "herramienta", original_id,
+            )
+            salida.append({"name": nombre, "status": "OK",
+                           "resultado": resultado})
+            break
+
+    db.actualizar_aplicacion(
+        application_id, clarification_attempts=intentos
+    )
+    return salida

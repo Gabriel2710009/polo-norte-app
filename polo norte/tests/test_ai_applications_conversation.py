@@ -91,7 +91,8 @@ class TestFallback(unittest.TestCase):
             },
         )
         self.assertIn("Cloe", texto)
-        self.assertIn("edad_ooc", texto)
+        self.assertIn("edad", texto)
+        self.assertIn("horario", texto)
         self.assertIn("¿Cuál es tu horario?", texto)
         self.assertNotIn("nombre_ic", texto)
 
@@ -102,9 +103,11 @@ class TestFallback(unittest.TestCase):
             contexto={"estado": "OBSERVANDO", "campos": {"edad_ooc": "20"}},
         )
         self.assertIn("Cloe", texto)
-        self.assertIn("Resumen del ticket", texto)
-        self.assertIn("edad_ooc", texto)
+        self.assertIn("Mirá", texto)
+        self.assertIn("edad", texto)
         self.assertNotIn("plantilla para seguir", texto)
+        self.assertNotIn("OBSERVANDO", texto)
+        self.assertNotIn("edad_ooc", texto)
 
     def test_staff_saluda_con_contexto_breve(self):
         texto = conversation.fallback_reply(
@@ -113,19 +116,44 @@ class TestFallback(unittest.TestCase):
             contexto={"estado": "HUMAN_REVIEW"},
         )
         self.assertIn("Hola, Cloe", texto)
-        self.assertIn("HUMAN_REVIEW", texto)
+        self.assertIn("derivado a un encargado", texto)
+        self.assertNotIn("HUMAN_REVIEW", texto)
         self.assertNotIn("Soy PoloLogs", texto)
+
+    def test_charla_natural_sin_codigos(self):
+        for texto, esperado in (
+            ("¿cómo estás?", "acá ando viendo tickets"),
+            ("¿qué haces?", "mirando tickets"),
+        ):
+            with self.subTest(texto=texto):
+                salida = conversation.fallback_reply(
+                    texto, CONFIG,
+                    interlocutor={"nombre": "Cloe", "categoria": "STAFF"},
+                    contexto={"estado": "OBSERVANDO"},
+                )
+                self.assertIn(esperado, salida)
+                self.assertNotIn("OBSERVANDO", salida)
+
+    def test_aprobacion_se_cuenta_en_lenguaje_natural(self):
+        texto = conversation.resumen_contexto(
+            {"estado": "OBSERVANDO", "veredicto": "APPROVED",
+             "campos": {"cualidades": "x", "horario": "LATAM"}}
+        )
+        self.assertIn("etapa escrita ya está aprobada", texto)
+        self.assertIn("cualidades", texto)
+        self.assertNotIn("APPROVED", texto)
+        self.assertNotIn("OBSERVANDO", texto)
 
     def test_contexto_sin_datos(self):
         texto = conversation.fallback_reply(
             "contexto", CONFIG, contexto={}
         )
-        self.assertIn("Todavía no tengo datos", texto)
+        self.assertIn("Todavía no me pasó datos", texto)
 
     def test_identidad_segun_system_prompt(self):
         texto = conversation.fallback_reply("¿quién eres?", CONFIG)
         self.assertIn("PoloLogs", texto)
-        self.assertIn("encargado", texto.lower())
+        self.assertIn("tickets de postulación", texto.lower())
 
     def test_requisitos_y_estado(self):
         self.assertIn("16", conversation.fallback_reply("¿edad mínima?", CONFIG))
