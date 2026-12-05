@@ -77,6 +77,11 @@ class TestEsquemaExtendido(unittest.TestCase):
         self.assertIn("ADD COLUMN IF NOT EXISTS payload TEXT", sqls)
         self.assertIn("payload TEXT", sqls)
         self.assertIn("reply_message_id", sqls)
+        indice_crear = sqls.find("CREATE TABLE IF NOT EXISTS ai_application_actions")
+        indice_alter = sqls.find("ALTER TABLE ai_application_actions")
+        self.assertGreater(indice_crear, -1)
+        self.assertGreater(indice_alter, -1)
+        self.assertLess(indice_crear, indice_alter)
 
 
 class TestOperaciones(unittest.TestCase):

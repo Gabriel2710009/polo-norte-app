@@ -170,13 +170,6 @@ def init():
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
         """)
-        cur.execute(
-            "ALTER TABLE ai_application_actions ADD COLUMN IF NOT EXISTS payload TEXT"
-        )
-        cur.execute(
-            "ALTER TABLE ai_application_actions ADD COLUMN IF NOT EXISTS "
-            "reply_message_id TEXT"
-        )
         cur.execute(f"""
             CREATE INDEX IF NOT EXISTS idx_ai_decisions_app
             ON ai_application_decisions (application_id, created_at DESC)
@@ -214,6 +207,15 @@ def init():
                 executed_at TIMESTAMPTZ
             )
         """)
+        # Los ALTER van DESPUÉS del CREATE: en una BD vacía, ejecutarlos antes
+        # falla con "relation does not exist" y revierte toda la transacción.
+        cur.execute(
+            "ALTER TABLE ai_application_actions ADD COLUMN IF NOT EXISTS payload TEXT"
+        )
+        cur.execute(
+            "ALTER TABLE ai_application_actions ADD COLUMN IF NOT EXISTS "
+            "reply_message_id TEXT"
+        )
         conn.commit()
         logger.info("Tablas de AI Applications F2-F7 listas (PostgreSQL)")
     except Exception as e:
