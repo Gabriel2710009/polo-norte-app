@@ -10,7 +10,7 @@ import asyncio
 import logging
 
 from database import ai_applications_db as db
-from services.ai_applications import notifications
+from services.ai_applications import messages, notifications
 
 logger = logging.getLogger("AIApplicationsRetention")
 
@@ -58,20 +58,15 @@ async def reconcile(bot=None, config=None):
                 "[AI] revision_humana_por_sesion app=%s estado=%s",
                 app["id"], estado,
             )
-            await notifications.notificar_supervisor(
-                bot, config, app["id"],
-                notifications.embed_decision(
-                    app["id"],
-                    {
-                        "verdict": "HUMAN_REVIEW",
-                        "reasons": [
-                            "La entrevista oral expiró o no se pudo localizar; "
-                            "el rol temporal NO fue retirado"
-                        ],
-                    },
-                    app.get("channel_id"),
-                ),
-            )
+            try:
+                canal = bot.get_channel(int(app["channel_id"])) if bot else None
+                await notifications.enviar_mensaje_ticket(
+                    app["id"], canal, config,
+                    messages.compose_escalation(config), "ESCALATION",
+                    referencia=f"sesion:{app['id']}",
+                )
+            except Exception as e:
+                logger.warning("[AI] aviso_ticket_sesion_fallo app=%s error=%s", app["id"], e)
     return revisadas
 
 

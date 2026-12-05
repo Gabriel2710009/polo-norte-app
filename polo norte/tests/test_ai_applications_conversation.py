@@ -64,14 +64,22 @@ class TestFallback(unittest.TestCase):
         self.assertIn("PoloLogs", texto)
         self.assertIn("plantilla", texto)
 
+    def test_saludo_con_repeticion_de_letras(self):
+        self.assertTrue(conversation.es_saludo("holaa"))
+        self.assertTrue(conversation.es_saludo("holiii"))
+        self.assertIn("PoloLogs", conversation.fallback_reply("holaa", CONFIG))
+
+    def test_identidad_segun_system_prompt(self):
+        texto = conversation.fallback_reply("¿quién eres?", CONFIG)
+        self.assertIn("PoloLogs", texto)
+        self.assertIn("encargado", texto.lower())
+
     def test_requisitos_y_estado(self):
         self.assertIn("16", conversation.fallback_reply("¿edad mínima?", CONFIG))
         self.assertIn("revisando", conversation.fallback_reply("¿estado?", CONFIG))
 
-    def test_respuesta_generica_no_revela_internos(self):
-        texto = conversation.fallback_reply("hablemos de otra cosa", CONFIG)
-        for prohibida in ("prompt", "nemotron", "pipeline", "1352785931131813930"):
-            self.assertNotIn(prohibida, texto.lower())
+    def test_respuesta_generica_no_gasta_aclaraciones(self):
+        self.assertIsNone(conversation.fallback_reply("hablemos de otra cosa", CONFIG))
 
 
 class TestValidacion(unittest.TestCase):
@@ -127,7 +135,7 @@ class TestProveedorUsaPromptConversacional(unittest.TestCase):
             return _Resp()
 
         config = {
-            "model": "nemotron-3.5-lightning-30b-a3b",
+            "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
             "nvidia_endpoint": "https://integrate.api.nvidia.com/v1",
             "max_retries": 0, "request_timeout_seconds": 1,
             "max_output_tokens": 100, "daily_call_budget": 5,

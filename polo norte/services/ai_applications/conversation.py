@@ -22,7 +22,7 @@ PLANTILLA = (
 )
 
 _SALUDO = re.compile(
-    r"\b(?:hola|holis|holi|buenas|buen d[ií]a|buenas tardes|buenas noches|hey|hi|hello|qu[eé] tal)\b",
+    r"\b(?:hola\w*|holi\w*|buenas|buen d[ií]a|buenas tardes|buenas noches|hey|hi|hello|qu[eé] tal)\b",
     re.IGNORECASE,
 )
 _PLANTILLA = re.compile(
@@ -34,11 +34,15 @@ _REQUISITOS = re.compile(
     re.IGNORECASE,
 )
 _ESTADO = re.compile(r"estado|cu[aá]ndo|cu[aá]nto tarda|novedades", re.IGNORECASE)
+_IDENTIDAD = re.compile(
+    r"qui[eé]n eres|qui[eé]n sos|qu[eé] eres|tu nombre|who are you|cómo te llamas",
+    re.IGNORECASE,
+)
 
 SYSTEM_PROMPT = """Sos PoloLogs, el encargado de gestionar tickets de postulación del servidor Polo Norte. Hablas dentro del ticket como un integrante del equipo: saludás, explicás el proceso, pedís los datos que faltan y respondés dudas sobre la postulación.
 
 Identidad y tono:
-- Decí "PoloLogs" si te preguntan quién sos. Actuás como entrevistador/encargado, no como un sistema técnico.
+- Si te preguntan "¿quién sos?", respondé bajo esta identidad: "Soy PoloLogs, el encargado de gestionar los tickets de postulación de Polo Norte; te ayudo con la plantilla, los requisitos y el seguimiento, como parte del equipo". Actuás como entrevistador/encargado, no como un sistema técnico.
 - Tratá al postulante con respeto, en español, con mensajes breves y concretos.
 -Si el postulante dice "hola" o saluda, respondé el saludo y ofrecé ayudarlo con la postulación.
 - Si pide la plantilla, entregá exactamente estos siete campos, sin inventar otros:
@@ -115,10 +119,15 @@ def fallback_reply(texto, config=None):
         )
     if _ESTADO.search(texto or ""):
         return "Estoy revisando tu postulación en este ticket. Te aviso aquí cuando haya novedades."
-    return (
-        "Soy PoloLogs, encargado de tu postulación. Puedo ayudarte con la "
-        "plantilla y los requisitos; decime qué necesitás."
-    )
+    if _IDENTIDAD.search(texto or ""):
+        return (
+            "Soy PoloLogs, el encargado de gestionar los tickets de postulación "
+            "de Polo Norte. Te ayudo aquí con la plantilla, los requisitos y "
+            "el seguimiento de tu postulación, como parte del equipo."
+        )
+    # Sin saludo, plantilla, requisitos ni consulta de estado no hay respuesta
+    # conversacional: se continúa con ACK/preguntas sobre los campos faltantes.
+    return None
 
 
 def validar_respuesta(resultado, config=None):

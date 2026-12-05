@@ -29,8 +29,13 @@ class Base(unittest.TestCase):
             actions.db, "existe_accion", return_value=False
         )
         self.existe_patch.start()
+        self.existe_respuesta_patch = patch.object(
+            actions.db, "existe_respuesta_para_mensaje", return_value=False
+        )
+        self.existe_respuesta_patch.start()
 
     def tearDown(self):
+        self.existe_respuesta_patch.stop()
         self.existe_patch.stop()
         self.loop.close()
 

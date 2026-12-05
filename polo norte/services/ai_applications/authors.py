@@ -3,14 +3,42 @@
 Solo el postulante dueño del ticket y los miembros con el rol Verificado
 por ID pueden conversar sin mencionar al bot. Cualquier otro usuario
 (incluidos administradores, moderadores y staff) necesita una mención real
-de Discord al usuario del bot, y esa mención habilita una respuesta puntual.
+de Discord al usuario del bot o responder al mensaje del bot con el botón
+"Responder" de Discord; cualquiera de las dos habilita una respuesta puntual.
 """
+
+import re
 
 import discord
 
 VERIFICADO_ROLE_ID = 1306131425304514611
 
 CATEGORIAS = ("POSTULANTE", "VERIFICADO", "TERCERO", "BOT")
+
+_TOMA_CONTROL = re.compile(
+    r"(?:yo\s+)?me\s+hago\s+cargo|me\s+encargo\s+(?:yo|de)|yo\s+me\s+encargo|"
+    r"(?:yo\s+)?lo\s+tomo\s+yo|yo\s+lo\s+atiendo|a\s+partir\s+de\s+(?:aqu[ií]|ahora)|"
+    r"sigo\s+yo\s+(?:desde|en)|intervengo\s+yo|me\s+encargo\s+yo",
+    re.IGNORECASE,
+)
+
+
+_SOLICITUD_ENTREVISTADOR = re.compile(
+    r"(?:quiero|necesito|puedo|deseo|hace falta|manda|trae|llam[aá]|pasame|pasa)\s+"
+    r"(?:hablar|conversation|conversar|ver|atender|alguien|un|una)?\s*"
+    r"(?:con\s+)?(?:un\s+)?(?:entrevistador|encargado|staff|humano|persona|miembro\s+del\s+equipo|administrador)",
+    re.IGNORECASE,
+)
+
+
+def es_solicitud_entrevistador(texto):
+    """El postulante pide explícitamente intervención humana."""
+    return bool(_SOLICITUD_ENTREVISTADOR.search(texto or ""))
+
+
+def es_toma_de_control(texto):
+    """Detecta que un humano declara que asume el ticket desde ahora."""
+    return bool(_TOMA_CONTROL.search(texto or ""))
 
 
 def mencion_real(message, bot=None):
@@ -56,19 +84,21 @@ def es_staff(author):
         return False
 
 
-def clasificar(message, bot=None, app=None, config=None):
+def clasificar(message, bot=None, app=None, config=None, respondiendo_al_bot=False):
     """Devuelve la categoría del autor y si puede intervenir."""
     author = getattr(message, "author", None)
     bot_id = getattr(getattr(bot, "user", None), "id", None)
     author_id = getattr(author, "id", None)
-    mencion = mencion_real(message, bot)
+    mencion = mencion_real(message, bot) or bool(respondiendo_al_bot)
+    activacion_explicita = bool(mencion)
 
     if author is None or getattr(author, "bot", False) or (
         bot_id is not None and author_id == bot_id
     ):
         return {
             "categoria": "BOT", "autor_id": author_id,
-            "mencion": mencion, "puede_observar": False,
+            "mencion": mencion, "activacion_explicita": activacion_explicita,
+            "puede_observar": False,
             "puede_responder": False, "es_postulante": False,
             "es_verificado": False, "es_staff": False,
         }
@@ -101,6 +131,7 @@ def clasificar(message, bot=None, app=None, config=None):
         "categoria": categoria,
         "autor_id": author_id,
         "mencion": mencion,
+        "activacion_explicita": activacion_explicita,
         "puede_observar": puede_observar,
         "puede_responder": puede_responder,
         "es_postulante": es_postulante,

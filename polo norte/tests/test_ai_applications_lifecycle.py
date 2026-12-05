@@ -84,7 +84,7 @@ class TestRetencion(Base):
                "verdict": "APPROVED", "state": "OBSERVANDO"}
         with patch.object(retention.db, "listar_activas", return_value=[app]), \
              patch.object(retention.db, "actualizar_aplicacion") as actualizar, \
-             patch.object(retention.notifications, "notificar_supervisor",
+             patch.object(retention.notifications, "enviar_mensaje_ticket",
                           new_callable=AsyncMock) as notificar, \
              patch("database.entrevistas_db.recuperar_sesion_entrevista",
                    return_value={"estado": "EXPIRADA"}), \

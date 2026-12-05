@@ -86,7 +86,9 @@ async def ejecutar(accion, application_id, config, bot=None,
     payload = contenido if tipo == "SEND_TICKET_MESSAGE" else None
     if tipo == "SEND_TICKET_MESSAGE":
         try:
-            if db.existe_accion(clave):
+            if db.existe_accion(clave) or (
+                reply_id and db.existe_respuesta_para_mensaje(application_id, reply_id)
+            ):
                 return {"status": "DUPLICADO", "action": tipo,
                         "target": objetivo, "contenido": contenido}
         except Exception as e:

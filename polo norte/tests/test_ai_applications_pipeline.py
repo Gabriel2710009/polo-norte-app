@@ -13,11 +13,12 @@ from tests.test_ai_applications_logic import MENSAJE_LIMPIO
 
 CONFIG = {
     "mode": "dry_run", "analysis_enabled": False, "actions_enabled": False,
-    "model": "nemotron-3.5-lightning-30b-a3b", "prompt_version": "v1",
+    "model": "nvidia/nemotron-3.5-lightning-30b-a3b", "prompt_version": "v1",
     "min_age": 16, "min_server_days": 2, "min_weekly_hours": 5,
     "min_hours_per_opening": 1, "require_roleplay_experience": True,
     "require_teamwork": True, "require_blacklist_check": True,
     "max_clarifications": 3, "supervisor_channel_id": 1414583118198870026,
+    "interviewer_role_id": 1307612928211554386,
     "role_temporal_id": 1352785931131813930,
     "approved_channel_name": "espera-entrevista",
 }
@@ -92,7 +93,9 @@ class Base(unittest.TestCase):
                          side_effect=registrar_accion),
             patch.object(pipeline.actions.db, "actualizar_accion"),
             patch.object(pipeline.actions.db, "existe_accion", return_value=False),
-            patch.object(pipeline.notifications, "notificar_supervisor", self.notificar),
+            patch.object(pipeline.actions.db, "existe_respuesta_para_mensaje",
+                         return_value=False),
+            patch.object(pipeline.notifications, "notificar_logs", self.notificar),
             patch.object(pipeline.notifications, "enviar_pregunta", self.enviar),
             patch.object(pipeline, "_verificar_blacklist",
                          return_value=(False, True)),
@@ -135,7 +138,7 @@ class TestPipeline(Base):
         mensajes = [a for a in self.acciones
                     if a["type"] == "SEND_TICKET_MESSAGE"]
         propositos = [a["clave"].split(":")[3] for a in mensajes]
-        self.assertIn("ACK", propositos)
+        self.assertNotIn("ACK", propositos)
         self.assertIn("RESULT_APPROVED", propositos)
         resultado = [a for a in mensajes if "RESULT_APPROVED" in a["clave"]][0]
         self.assertIn("etapa escrita", resultado["payload"])
@@ -170,7 +173,9 @@ class TestPipeline(Base):
         self.assertEqual(len(self.incidentes), 1)
         self.assertEqual(self.incidentes[0]["kind"], "INJECTION")
         self.assertEqual(self.notificar.await_count, 1)
-        self.assertEqual(self.acciones, [])
+        mensajes = [a for a in self.acciones if a["type"] == "SEND_TICKET_MESSAGE"]
+        self.assertEqual(len(mensajes), 1)
+        self.assertIn("ESCALATION", mensajes[0]["clave"])
         self.assertEqual(self.aprobacion.await_count, 0)
 
     def test_blacklist_deriva_a_revision(self):
@@ -179,10 +184,10 @@ class TestPipeline(Base):
                           return_value=(True, True)):
             res = self._run(pipeline.procesar(1, CONFIG))
         self.assertEqual(res["verdict"], "HUMAN_REVIEW")
-        # Se acusa recibo, pero no se revela el motivo de blacklist al usuario.
-        self.assertEqual(len(self.acciones), 1)
-        self.assertIn("ACK", self.acciones[0]["clave"])
-        self.assertFalse(any("ESCALATION" in a["clave"] for a in self.acciones))
+        # No se revela el motivo de blacklist: no hay mensaje al postulante
+        # ni aviso al canal de entrevistadores.
+        self.assertEqual(self.acciones, [])
+        self.assertEqual(self.notificar.await_count, 0)
 
     def test_blacklist_no_verificable_deriva(self):
         self.eventos = [self._evento(MENSAJE_LIMPIO)]
@@ -197,7 +202,9 @@ class TestPipeline(Base):
         self.assertEqual(res["verdict"], "HUMAN_REVIEW")
         self.assertEqual(self.incidentes[0]["kind"], "INSULT")
         self.assertEqual(self.notificar.await_count, 1)
-        self.assertEqual(self.acciones, [])
+        mensajes = [a for a in self.acciones if a["type"] == "SEND_TICKET_MESSAGE"]
+        self.assertEqual(len(mensajes), 1)
+        self.assertIn("ESCALATION", mensajes[0]["clave"])
 
     def test_duda_del_postulante_genera_respuesta_faq(self):
         self.eventos = [self._evento(
@@ -226,7 +233,7 @@ class TestPipeline(Base):
         self.assertIn("ESCALATION", propositos)
         self.assertNotIn("RESULT_APPROVED", propositos)
         escalamiento = [a for a in mensajes if "ESCALATION" in a["clave"]][0]["payload"]
-        self.assertNotIn("15", escalamiento)
+        self.assertNotIn("15 años", escalamiento)
         self.assertNotIn("aprobad", escalamiento.lower())
 
     def test_modo_live_usa_reply_del_modelo(self):
@@ -259,14 +266,26 @@ class TestPipeline(Base):
         propositos = [a["clave"].split(":")[3] for a in mensajes]
         self.assertIn("REPLY", propositos)
         self.assertIn("PoloLogs", [a for a in mensajes if "REPLY" in a["clave"]][0]["payload"])
+        self.assertNotIn("ESCALATION", propositos)
+        self.assertEqual(self.app.get("clarification_attempts", 0), 0)
 
     def test_solicitud_de_plantilla_entrega_texto_exacto(self):
         config = dict(CONFIG, mode="live", analysis_enabled=True)
         self.eventos = [self._evento("¿me pasas la plantilla?")]
-        self._run(pipeline.procesar(1, config))
+        res = self._run(pipeline.procesar(1, config))
         mensajes = [a for a in self.acciones if a["type"] == "SEND_TICKET_MESSAGE"]
+        propositos = [a["clave"].split(":")[3] for a in mensajes]
         texto = [a for a in mensajes if "REPLY" in a["clave"]][0]["payload"]
         self.assertEqual(texto, conversation.PLANTILLA)
+        self.assertNotIn("ESCALATION", propositos)
+        self.assertNotIn("QUESTIONS", res.get("mensajes", {}))
+        self.assertEqual(self.app.get("clarification_attempts", 0), 0)
+
+    def test_ticket_derivado_no_sigue_conversando(self):
+        self.app["state"] = "HUMAN_REVIEW"
+        res = self._run(pipeline.procesar(1, CONFIG))
+        self.assertTrue(res["omitido"])
+        self.assertEqual(self.acciones, [])
 
     def test_ticket_ya_bloqueado_no_se_procesa(self):
         self.app["state"] = "BLOQUEADO"

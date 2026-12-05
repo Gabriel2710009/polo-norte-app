@@ -138,7 +138,8 @@ async def _flush(channel_id, event_ids):
         return
     try:
         app = ai_applications_db.obtener_aplicacion(str(channel_id))
-        if not app or app.get("state") in ("BLOQUEADO", "ARCHIVADO"):
+        # Toda derivación (BLOQUEADO / HUMAN_REVIEW) pausa la IA en el ticket.
+        if not app or app.get("state") in ("BLOQUEADO", "HUMAN_REVIEW", "ARCHIVADO"):
             return
         canal = _bot.get_channel(int(channel_id)) if _bot is not None else None
         resultado = await pipeline.procesar(app["id"], _config, bot=_bot, channel=canal)
@@ -151,7 +152,7 @@ async def _flush(channel_id, event_ids):
         logger.warning("[AI] error_analizando channel=%s error=%s", channel_id, e)
 
 
-async def _chequear_seguridad(application_id, message_id, contenido):
+async def _chequear_seguridad(application_id, message_id, contenido, channel=None):
     """Capa determinista: corre aunque `analysis_enabled` esté apagada."""
     global _state
     flags = security.clasificar(contenido)
@@ -183,11 +184,24 @@ async def _chequear_seguridad(application_id, message_id, contenido):
         )
     else:
         ai_applications_db.actualizar_aplicacion(application_id, state="HUMAN_REVIEW")
-    await notifications.notificar_supervisor(
+    # Aviso en el mismo ticket: se deriva al supervisor, sin revelar detalles
+    # del incidente ni activar una conversación automática.
+    try:
+        await notifications.enviar_mensaje_ticket(
+            application_id, channel, _config,
+            messages.compose_security_derivation(flags["injection"]), "ESCALATION",
+            referencia=f"seguridad:{message_id}", reply_to=message_id,
+        )
+    except Exception as e:
+        _state["errors"] += 1
+        logger.warning("[AI] aviso_ticket_incidente_fallo app=%s error=%s", application_id, e)
+
+    await notifications.notificar_logs(
         _bot, _config, application_id,
         notifications.embed_incidente(application_id, resumen, app.get("channel_id")),
     )
-    logger.warning("[AI] incidente_registrado app=%s tipo=%s", application_id, cle)
+    logger.warning("[AI] incidente_registrado app=%s tipo=%s severidad=%s",
+                   application_id, cle, resumen["severity"])
     return True
 
 
@@ -218,7 +232,9 @@ async def _recover_pending():
         if _config.get("analysis_enabled", False):
             try:
                 app = ai_applications_db.obtener_aplicacion_por_id(application_id)
-                if app and app.get("state") not in ("BLOQUEADO", "ARCHIVADO"):
+                if app and app.get("state") not in (
+                    "BLOQUEADO", "HUMAN_REVIEW", "ARCHIVADO"
+                ):
                     canal = (
                         _bot.get_channel(int(app["channel_id"]))
                         if _bot is not None else None
@@ -382,7 +398,9 @@ async def _register_event(application_id, message, event_type,
         "[AI] evento_registrado channel=%s message=%s tipo=%s dedup=%s",
         channel_id, message_id, event_type, clave,
     )
-    incidente = await _chequear_seguridad(application_id, message_id, contenido)
+    incidente = await _chequear_seguridad(
+        application_id, message_id, contenido, channel
+    )
     if incidente:
         return event_id
     if _debouncer is not None:
@@ -398,6 +416,73 @@ def _app_del_canal(message):
         return ai_applications_db.obtener_aplicacion(str(getattr(canal, "id", 0)))
     except Exception:
         return None
+
+
+async def _es_respuesta_al_bot(message, bot=None):
+    """El botón Responder de Discord también activa al bot."""
+    referencia = getattr(message, "reference", None)
+    if referencia is None:
+        return False
+    bot_id = getattr(getattr(bot, "user", None), "id", None)
+    if bot_id is None:
+        return False
+    original = getattr(referencia, "resolved", None)
+    if original is None:
+        canal = getattr(message, "channel", None)
+        mensaje_id = getattr(referencia, "message_id", None)
+        if canal is None or mensaje_id is None or not hasattr(canal, "fetch_message"):
+            return False
+        try:
+            original = await canal.fetch_message(mensaje_id)
+        except Exception:
+            return False
+    return getattr(getattr(original, "author", None), "id", None) == bot_id
+
+
+async def _registrar_toma_control(app, message, autor_id=None,
+                                  motivo="toma_de_control_humana", ack_texto=None):
+    """Un humano asume el ticket: se detiene la automatización y se audita."""
+    if app.get("state") in ("BLOQUEADO", "HUMAN_REVIEW", "ARCHIVADO"):
+        return False
+    mensaje_id = getattr(message, "id", None)
+    try:
+        ai_applications_db.actualizar_aplicacion(
+            app["id"], state="HUMAN_REVIEW", verdict="HUMAN_REVIEW",
+            blocked_at=datetime.now(timezone.utc),
+            blocked_by=str(autor_id) if autor_id else None,
+            blocked_reason=motivo,
+        )
+        ai_applications_db.registrar_accion(
+            app["id"], "LOG_RESULT", "TOMA_CONTROL",
+            f"{app['id']}:LOG_RESULT:takeover:{mensaje_id}:{motivo}",
+            status="EJECUTADO",
+            payload=f"autor={autor_id} mensaje={mensaje_id} motivo={motivo}",
+        )
+        await notifications.enviar_mensaje_ticket(
+            app["id"], getattr(message, "channel", None), _config,
+            ack_texto or messages.compose_takeover_ack(), "ESCALATION",
+            referencia=f"takeover:{mensaje_id}:{motivo}", reply_to=mensaje_id,
+        )
+        await notifications.notificar_logs(
+            _bot, _config, app["id"],
+            notifications.embed_decision(
+                app["id"],
+                {
+                    "verdict": "HUMAN_REVIEW",
+                    "reasons": [f"Intervención humana ({motivo}) por <@{autor_id}>"],
+                },
+                app.get("channel_id"),
+            ),
+        )
+        logger.info(
+            "[AI] toma_control_humana app=%s autor=%s mensaje=%s",
+            app["id"], autor_id, mensaje_id,
+        )
+        return True
+    except Exception as e:
+        _state["errors"] += 1
+        logger.warning("[AI] error_registrando_toma_control app=%s error=%s", app["id"], e)
+        return False
 
 
 async def _responder_mencion(app, message):
@@ -431,7 +516,35 @@ async def _tratar_autor(message, event_type, bot=None, es_staff=None):
         return False
 
     app = _app_del_canal(message)
-    clasificacion = authors.clasificar(message, cliente, app, _config)
+    respondiendo = await _es_respuesta_al_bot(message, cliente)
+    clasificacion = authors.clasificar(
+        message, cliente, app, _config, respondiendo_al_bot=respondiendo
+    )
+
+    contenido = getattr(message, "content", "") or ""
+    if (
+        app is not None
+        and clasificacion["puede_responder"]
+        and authors.es_toma_de_control(contenido)
+    ):
+        await _registrar_toma_control(
+            app, message, getattr(getattr(message, "author", None), "id", None),
+            motivo="toma_de_control_humana",
+        )
+        return False
+
+    if (
+        app is not None
+        and clasificacion["puede_responder"]
+        and authors.es_solicitud_entrevistador(contenido)
+    ):
+        await _registrar_toma_control(
+            app, message, getattr(getattr(message, "author", None), "id", None),
+            motivo="solicitud_entrevistador",
+            ack_texto=messages.compose_escalation(_config),
+        )
+        return False
+
     if not clasificacion["puede_observar"]:
         if clasificacion["puede_responder"] and app is not None:
             await _responder_mencion(app, message)

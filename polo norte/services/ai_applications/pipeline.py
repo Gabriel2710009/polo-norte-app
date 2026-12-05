@@ -72,9 +72,9 @@ def _nuevas_preguntas(decision, preguntas_previas):
 
 
 async def _hablar(application_id, canal, config, texto, proposito,
-                  aprobacion_validada=False, reply_to=None):
+                  aprobacion_validada=False, reply_to=None, referencia=None):
     """Envía un mensaje al ticket por la acción allowlisted; nunca directo."""
-    referencia = f"msg:{reply_to}" if reply_to else None
+    referencia = referencia or (f"msg:{reply_to}" if reply_to else None)
     try:
         return await notifications.enviar_mensaje_ticket(
             application_id, canal, config, texto, proposito, aprobacion_validada,
@@ -91,7 +91,7 @@ async def _hablar(application_id, canal, config, texto, proposito,
 async def procesar(application_id, config, bot=None, channel=None):
     """Procesa el estado actual de un ticket. Devuelve un resumen."""
     app = db.obtener_aplicacion_por_id(application_id)
-    if not app or app.get("state") in ("BLOQUEADO", "ARCHIVADO"):
+    if not app or app.get("state") in ("BLOQUEADO", "HUMAN_REVIEW", "ARCHIVADO"):
         return {"omitido": True, "motivo": "estado_terminal"}
 
     eventos = _eventos_autorizados(
@@ -191,13 +191,19 @@ async def procesar(application_id, config, bot=None, channel=None):
             blocked_at=datetime.now(timezone.utc),
             blocked_reason=resumen["detalle"] or "prompt injection confirmado",
         )
-        await notifications.notificar_supervisor(
+        aviso = await _hablar(
+            application_id, channel, config,
+            messages.compose_security_derivation(True), "ESCALATION",
+            referencia=f"seguridad:{resumen['message_id']}", reply_to=original_id,
+        )
+        await notifications.notificar_logs(
             bot, config, application_id,
             notifications.embed_incidente(application_id, resumen, app.get("channel_id")),
         )
         logger.warning("[AI] ticket_bloqueado app=%s motivo=%s", application_id,
                        resumen["detalle"])
-        return {"verdict": "BLOQUEADO", "origen": origen, "flags": flags}
+        return {"verdict": "BLOQUEADO", "origen": origen, "flags": flags,
+                "mensajes": {"ESCALATION": aviso}}
 
     if security.requiere_revision(flags):
         clase = "INSULT" if flags.get("insult") else "SUSPICIOUS"
@@ -209,11 +215,17 @@ async def procesar(application_id, config, bot=None, channel=None):
             resumen["content_snapshot"], resumen["evidence"],
         )
         db.actualizar_aplicacion(application_id, state="HUMAN_REVIEW")
-        await notifications.notificar_supervisor(
+        aviso = await _hablar(
+            application_id, channel, config,
+            messages.compose_security_derivation(False), "ESCALATION",
+            referencia=f"seguridad:{resumen['message_id']}", reply_to=original_id,
+        )
+        await notifications.notificar_logs(
             bot, config, application_id,
             notifications.embed_incidente(application_id, resumen, app.get("channel_id")),
         )
-        return {"verdict": "HUMAN_REVIEW", "origen": origen, "motivo": clase}
+        return {"verdict": "HUMAN_REVIEW", "origen": origen, "motivo": clase,
+                "mensajes": {"ESCALATION": aviso}}
 
     salientes = {}
     con_contenido = [e for e in eventos if (e.get("content") or "").strip()]
@@ -239,13 +251,6 @@ async def procesar(application_id, config, bot=None, channel=None):
                     application_id, channel, config, reply_texto, "REPLY",
                     reply_to=original_id,
                 )
-
-    if not reply_texto and con_contenido and config.get("ack_enabled", True):
-        salientes["ACK"] = await _hablar(
-            application_id, channel, config,
-            messages.compose_ack(ultimo_contenido), "ACK",
-            reply_to=original_id,
-        )
 
     if res["verdict"] == "APPROVED":
         planes = actions.preparar_aprobacion(application_id, config)
@@ -275,6 +280,14 @@ async def procesar(application_id, config, bot=None, channel=None):
         return {"verdict": "APPROVED", "origen": origen,
                 "acciones": estados, "mensajes": salientes}
 
+    # Si ya respondimos conversationalmente, no gastamos intentos de
+    # aclaración ni derivamos en el mismo turno: el postulante aún no habló.
+    if salientes.get("REPLY"):
+        return {
+            "verdict": res["verdict"], "origen": origen,
+            "mensajes": salientes, "omitir_preguntas": True,
+        }
+
     # Preguntas: como máximo las configuradas, sin repetir y sin rechazo.
     intentos = int(app.get("clarification_attempts") or 0)
     limite = int(config.get("max_clarifications", 3))
@@ -287,37 +300,42 @@ async def procesar(application_id, config, bot=None, channel=None):
             "blacklist" in str(motivo).lower() for motivo in res["reasons"]
         )
         if comunicar:
+            # El aviso va en el mismo ticket y arroba al entrevistador.
             salientes["ESCALATION"] = await _hablar(
                 application_id, channel, config,
-                messages.compose_escalation(), "ESCALATION",
+                messages.compose_escalation(config), "ESCALATION",
                 reply_to=original_id,
             )
-        await notifications.notificar_supervisor(
-            bot, config, application_id,
-            notifications.embed_decision(application_id, res, app.get("channel_id")),
-        )
         return {"verdict": "HUMAN_REVIEW", "origen": origen,
                 "motivo": res["reasons"], "mensajes": salientes}
 
+    # Un único mensaje con todas las aclaraciones (y el acuse de recibo),
+    # para que Discord no lo trate como spam.
+    seleccionadas = nuevas[:limite - intentos]
     enviadas = []
-    for pregunta in nuevas[:limite - intentos]:
+    for pregunta in seleccionadas:
         pid = db.registrar_pregunta(
             application_id, pregunta["field"], pregunta["text"]
         )
-        if pid is None:
-            continue
-        estado = await notifications.enviar_pregunta(
-            channel, pregunta["text"], config, application_id,
+        if pid is not None:
+            enviadas.append({"field": pregunta["field"], "text": pregunta["text"], "pid": pid})
+
+    if enviadas:
+        estado = await _hablar(
+            application_id, channel, config,
+            messages.compose_questions(ultimo_contenido, enviadas), "QUESTION",
             reply_to=original_id,
         )
         if estado.get("status") == "ENVIADO":
-            db.marcar_pregunta_respondida(pid)
-        enviadas.append({"field": pregunta["field"], "text": pregunta["text"],
-                         "status": estado.get("status")})
+            for item in enviadas:
+                db.marcar_pregunta_respondida(item["pid"])
+        for item in enviadas:
+            item["status"] = estado.get("status")
+        salientes["QUESTIONS"] = enviadas
+
     db.actualizar_aplicacion(
         application_id, clarification_attempts=intentos + len(enviadas)
     )
-    salientes["QUESTIONS"] = enviadas
     return {
         "verdict": res["verdict"], "origen": origen,
         "preguntas": enviadas, "missing": res["missing"],

@@ -754,6 +754,24 @@ def registrar_accion(application_id, action_type, target_id, idempotency_key,
         _close_conn(conn)
 
 
+def existe_respuesta_para_mensaje(application_id, reply_message_id):
+    """Impide más de un mensaje saliente por mensaje original del ticket."""
+    if not reply_message_id:
+        return False
+    conn = _get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "SELECT 1 FROM ai_application_actions WHERE application_id = %s "
+            "AND action_type = 'SEND_TICKET_MESSAGE' AND reply_message_id = %s LIMIT 1",
+            (application_id, str(reply_message_id)),
+        )
+        return cur.fetchone() is not None
+    finally:
+        cur.close()
+        _close_conn(conn)
+
+
 def existe_accion(idempotency_key):
     """Comprueba la clave antes de ejecutar una acción (idempotencia)."""
     conn = _get_conn()

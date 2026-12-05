@@ -79,6 +79,38 @@ def compose_answer(pregunta, config=None):
     )
 
 
+def compose_questions(resumen, preguntas):
+    """Un único mensaje con todas las aclaraciones pendientes."""
+    base = compose_ack(resumen) if resumen else "Recibí tu información."
+    lineas = [base, "Para continuar, necesito que me aclares:"]
+    for i, pregunta in enumerate(preguntas or [], 1):
+        texto = pregunta.get("text") if isinstance(pregunta, dict) else str(pregunta)
+        lineas.append(f"{i}) {texto}")
+    return "\n".join(lineas)
+
+
+def compose_security_derivation(bloqueado=False):
+    """Aviso en ticket: derivación y fin de la conversación automática."""
+    if bloqueado:
+        return (
+            "⛔ Este ticket fue derivado a revisión del equipo y la conversación "
+            "con PoloLogs quedó **bloqueada**. No podés seguir hablando con la IA "
+            "en este ticket. Un encargado continuará contigo."
+        )
+    return (
+        "⚠️ Tu mensaje fue derivado a revisión del equipo y la conversación "
+        "con PoloLogs quedó **pausada**. No podés seguir hablando con la IA "
+        "en este ticket hasta que un encargado lo reanude."
+    )
+
+
+def compose_takeover_ack():
+    return (
+        "Entendido. A partir de ahora el ticket queda en manos del equipo; "
+        "PoloLogs deja de responder automáticamente."
+    )
+
+
 def compose_result():
     return (
         "✅ La etapa escrita de tu postulación quedó aprobada. "
@@ -86,9 +118,14 @@ def compose_result():
     )
 
 
-def compose_escalation():
+def compose_escalation(config=None, mencionar_entrevistador=True):
+    config = config or {}
+    mencion = ""
+    if mencionar_entrevistador:
+        role_id = config.get("interviewer_role_id", 1307612928211554386)
+        mencion = f"<@&{role_id}> "
     return (
-        "Tu postulación fue derivada a revisión del equipo. "
+        f"{mencion}Tu postulación fue derivada a revisión del equipo. "
         "Un encargado continuará contigo en este ticket."
     )
 
@@ -101,8 +138,20 @@ def validar_mensaje(contenido, proposito, config=None, aprobacion_validada=False
         return False, "contenido_vacio"
     if len(contenido) > int((config or {}).get("max_outbound_chars", 1200)):
         return False, "contenido_demasiado_largo"
-    if _ID_INTERNO.search(contenido) or _MENCION.search(contenido):
-        return False, "id_interno_o_mencion"
+    contenido_a_revisar = contenido
+    if _MENCION.search(contenido):
+        permitido = (
+            proposito == "ESCALATION"
+            and config is not None
+            and f"<@&{config.get('interviewer_role_id')}>" in contenido
+        )
+        if not permitido:
+            return False, "mencion_no_autorizada"
+        # La mención autorizada es información pública del servidor, no un ID
+        # interno filtrado.
+        contenido_a_revisar = _MENCION.sub("", contenido)
+    if _ID_INTERNO.search(contenido_a_revisar):
+        return False, "id_interno"
     if _PROHIBIDAS.search(contenido):
         return False, "informacion_interna"
     if _RECHAZO.search(contenido):

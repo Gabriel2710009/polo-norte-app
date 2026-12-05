@@ -15,6 +15,7 @@ class TestDefaults(unittest.TestCase):
         c = config_manager.DEFAULT_AI_APPLICATIONS_CONFIG
         self.assertTrue(c["enabled"])
         self.assertEqual(c["mode"], "live")
+        self.assertEqual(c["model"], "nvidia/nemotron-3.5-lightning-30b-a3b")
         self.assertEqual(c["role_temporal_id"], 1352785931131813930)
         self.assertEqual(c["supervisor_channel_id"], 1414583118198870026)
         self.assertEqual(c["approved_channel_name"], "espera-entrevista")

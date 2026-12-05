@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from services.ai_applications import extraction, provider
 
 CONFIG = {
-    "model": "nemotron-3.5-lightning-30b-a3b",
+    "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
     "nvidia_endpoint": "https://integrate.api.nvidia.com/v1",
     "max_retries": 1,
     "request_timeout_seconds": 1,
@@ -103,7 +103,7 @@ class TestProveedor(unittest.TestCase):
             capturas["url"],
             "https://integrate.api.nvidia.com/v1/chat/completions",
         )
-        self.assertEqual(capturas["cuerpo"]["model"], "nemotron-3.5-lightning-30b-a3b")
+        self.assertEqual(capturas["cuerpo"]["model"], "nvidia/nemotron-3.5-lightning-30b-a3b")
         self.assertEqual(capturas["cuerpo"]["response_format"], {"type": "json_object"})
 
 

@@ -55,6 +55,12 @@ class Base(unittest.TestCase):
             patch.object(actions.db, "actualizar_accion"),
             patch.object(actions.db, "existe_accion",
                          side_effect=lambda clave: clave in self._claves),
+            patch.object(
+                actions.db, "existe_respuesta_para_mensaje",
+                side_effect=lambda app, rid: any(
+                    r["reply_message_id"] == rid for r in self.registros
+                ),
+            ),
         ]
         for p in self.parches:
             p.start()
@@ -120,6 +126,15 @@ class TestRespuestasVinculadas(Base):
         primero = self._enviar(proposito="ACK", texto=texto)
         segundo = self._enviar(proposito="ACK", texto=texto)
         self.assertEqual(primero["status"], "EJECUTADO")
+        self.assertEqual(segundo["status"], "DUPLICADO")
+        self.original.reply.assert_awaited_once()
+        self.assertEqual(len(self.registros), 1)
+
+    def test_un_solo_mensaje_por_original_aunque_cambie_el_proposito(self):
+        self._enviar(proposito="ACK")
+        segundo = self._enviar(
+            proposito="QUESTION", texto=messages.compose_question("¿Tu horario?")
+        )
         self.assertEqual(segundo["status"], "DUPLICADO")
         self.original.reply.assert_awaited_once()
         self.assertEqual(len(self.registros), 1)

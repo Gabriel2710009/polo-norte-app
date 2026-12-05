@@ -59,6 +59,34 @@ class TestComposicion(Base):
         for prohibida in ("prompt", "nemotron", "pipeline", "AI_SCORE", "1352785931131813930"):
             self.assertNotIn(prohibida, texto.lower())
 
+    def test_preguntas_combinadas_en_un_solo_mensaje(self):
+        texto = messages.compose_questions(
+            "Edad OOC: 20", [{"text": "¿Tu horario?"}, {"text": "¿Nombre IC?"}]
+        )
+        self.assertIn("Recibí", texto)
+        self.assertIn("1) ¿Tu horario?", texto)
+        self.assertIn("2) ¿Nombre IC?", texto)
+
+    def test_aviso_seguridad_indica_fin_de_conversacion(self):
+        bloqueado = messages.compose_security_derivation(True).lower()
+        pausado = messages.compose_security_derivation(False).lower()
+        self.assertIn("bloqueada", bloqueado)
+        self.assertIn("pausada", pausado)
+        for texto in (bloqueado, pausado):
+            self.assertIn("no podés seguir hablando con la ia", texto)
+            self.assertIn("encargado", texto)
+
+    def test_derivacion_arroba_al_entrevistador(self):
+        config = {"interviewer_role_id": 1307612928211554386,
+                  "max_outbound_chars": 1200}
+        texto = messages.compose_escalation(config)
+        self.assertIn("<@&1307612928211554386>", texto)
+        ok, razon = messages.validar_mensaje(texto, "ESCALATION", config)
+        self.assertTrue(ok, razon)
+        self.assertFalse(
+            messages.validar_mensaje(texto, "ANSWER", config)[0]
+        )
+
     def test_resultado_y_derivacion(self):
         self.assertIn("etapa escrita", messages.compose_result())
         self.assertIn("derivada", messages.compose_escalation())
@@ -115,6 +143,12 @@ class TestEnvio(Base):
             patch.object(actions.db, "actualizar_accion"),
             patch.object(actions.db, "existe_accion",
                          side_effect=lambda clave: clave in self._claves),
+            patch.object(
+                actions.db, "existe_respuesta_para_mensaje",
+                side_effect=lambda app, rid: any(
+                    r["reply_message_id"] == rid for r in self.registros
+                ),
+            ),
         ]
         for p in self.parches:
             p.start()

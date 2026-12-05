@@ -1,6 +1,7 @@
 """Armado y envío de avisos. En dry_run todo queda simulado."""
 
 import logging
+import os
 
 import discord
 
@@ -54,6 +55,17 @@ async def notificar_supervisor(bot, config, application_id, embed):
         embed=embed,
         motivo="aviso al supervisor AI Applications",
     )
+
+
+async def notificar_logs(bot, config, application_id, embed):
+    """Incidentes de seguridad van al canal de logs del entorno."""
+    canal_logs = int(os.getenv("LOG_CHANNEL_ID", "0") or 0)
+    if not canal_logs:
+        logger.warning("[AI] LOG_CHANNEL_ID no configurado; incidente no enviado")
+        return {"status": "SIN_CANAL_LOGS"}
+    cfg = dict(config or {})
+    cfg["supervisor_channel_id"] = canal_logs
+    return await notificar_supervisor(bot, cfg, application_id, embed)
 
 
 async def enviar_mensaje_ticket(application_id, channel, config, contenido,

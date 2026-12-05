@@ -140,6 +140,7 @@ DEFAULT_AI_APPLICATIONS_CONFIG = {
     "mode": "live",
     "role_temporal_id": 1352785931131813930,
     "verified_role_id": 1306131425304514611,
+    "interviewer_role_id": 1307612928211554386,
     "supervisor_channel_id": 1414583118198870026,
     "approved_channel_name": "espera-entrevista",
     "max_clarifications": 3,
@@ -151,7 +152,7 @@ DEFAULT_AI_APPLICATIONS_CONFIG = {
     # Proveedor y modelo acordados. La API key se lee de NVIDIA_API_KEY,
     # nunca se guarda en esta configuración.
     "provider": "nvidia",
-    "model": "nemotron-3.5-lightning-30b-a3b",
+    "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
     "nvidia_endpoint": "https://integrate.api.nvidia.com/v1",
     "prompt_version": "ai-apps-chat-v1",
     "request_timeout_seconds": 20,

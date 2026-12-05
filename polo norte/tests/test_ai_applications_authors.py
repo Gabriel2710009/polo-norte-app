@@ -28,6 +28,7 @@ class Base(unittest.TestCase):
         asyncio.set_event_loop(self.loop)
         self.eventos = []
         self.respuestas = []
+        self.notificar_logs = AsyncMock()
         self.bot = Mock()
         self.bot.user.id = BOT_ID
 
@@ -61,6 +62,10 @@ class Base(unittest.TestCase):
             patch.object(observer.ai_applications_db, "listar_incidentes",
                          return_value=[]),
             patch.object(observer.ai_applications_db, "actualizar_aplicacion"),
+            patch.object(observer.ai_applications_db, "registrar_accion",
+                         return_value=1),
+            patch.object(observer.notifications, "notificar_logs",
+                         self.notificar_logs),
         ]
         for p in self.parches:
             p.start()
@@ -92,6 +97,7 @@ class Base(unittest.TestCase):
         msg.content = contenido
         msg.author = autor
         msg.mentions = [SimpleNamespace(id=BOT_ID)] if mencion else []
+        msg.reference = None
         msg.channel = Mock()
         msg.channel.id = CANAL_ID
         msg.channel.category_id = 1
@@ -195,6 +201,70 @@ class TestPoliticaAutor(Base):
         self.assertTrue(clasificacion["es_verificado"])
         self.assertFalse(clasificacion["es_staff"])
         self.assertFalse(clasificacion["es_postulante"])
+
+
+class TestActivacionYDerivacion(Base):
+
+    def _referencia_al_bot(self, mensaje):
+        mensaje.reference = SimpleNamespace(
+            resolved=SimpleNamespace(author=SimpleNamespace(id=BOT_ID))
+        )
+        return mensaje
+
+    def test_responder_al_bot_activa_a_administrador(self):
+        mensaje = self._referencia_al_bot(
+            self._mensaje(self._autor(333, admin=True), contenido="¿cómo va?")
+        )
+        self._procesar(mensaje, es_staff=True)
+        self.assertEqual(self.eventos, [])
+        self.assertEqual(len(self.respuestas), 1)
+        self.assertEqual(self.respuestas[0]["proposito"], "ANSWER")
+
+    def test_responder_al_bot_activa_a_staff(self):
+        mensaje = self._referencia_al_bot(
+            self._mensaje(self._autor(444, manage_roles=True), contenido="¿estado?")
+        )
+        self._procesar(mensaje, es_staff=True)
+        self.assertEqual(self.eventos, [])
+        self.assertEqual(len(self.respuestas), 1)
+
+    def test_responder_al_bot_activa_a_usuario_comun(self):
+        mensaje = self._referencia_al_bot(self._mensaje(self._autor(555)))
+        self._procesar(mensaje)
+        self.assertEqual(self.eventos, [])
+        self.assertEqual(len(self.respuestas), 1)
+
+    def test_toma_de_control_humana_frena_y_audita(self):
+        mensaje = self._mensaje(
+            self._autor(333, admin=True),
+            mencion=True,
+            contenido="@PoloLogs me encargo yo a partir de aquí",
+        )
+        self._procesar(mensaje, es_staff=True)
+        self.assertEqual(self.eventos, [])
+        self.assertTrue(any("me encargo" in a["texto"].lower() or
+                            "entendido" in a["texto"].lower()
+                            for a in self.respuestas))
+        self.notificar_logs.assert_awaited_once()
+
+    def test_solicitud_de_entrevistador_deriva_y_arrobado(self):
+        mensaje = self._mensaje(
+            self._autor(int(POSTULANTE)),
+            contenido="Quiero hablar con un entrevistador, por favor",
+        )
+        self._procesar(mensaje, es_staff=False)
+        self.assertEqual(self.eventos, [])
+        self.assertEqual(len(self.respuestas), 1)
+        self.assertIn("<@&1307612928211554386>", self.respuestas[0]["texto"])
+
+    def test_toma_de_control_sin_activacion_se_ignora(self):
+        mensaje = self._mensaje(
+            self._autor(333, admin=True), contenido="me encargo yo"
+        )
+        self._procesar(mensaje, es_staff=True)
+        self.assertEqual(self.eventos, [])
+        self.assertEqual(self.respuestas, [])
+        self.notificar_logs.assert_not_awaited()
 
 
 class TestPipelineAutor(unittest.TestCase):
