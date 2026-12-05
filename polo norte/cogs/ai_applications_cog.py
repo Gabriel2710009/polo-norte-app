@@ -105,6 +105,11 @@ async def ai_estado(interaction: discord.Interaction):
         inline=True,
     )
     embed.add_field(
+        name="Escrito aprobado",
+        value=str(estado.get("aprobados_escrito", 0)),
+        inline=True,
+    )
+    embed.add_field(
         name="Configuración",
         value=(
             f"debounce={estado['debounce_seconds']}s\n"

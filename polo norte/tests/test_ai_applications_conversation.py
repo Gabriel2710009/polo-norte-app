@@ -157,7 +157,7 @@ class TestFallback(unittest.TestCase):
 
     def test_requisitos_y_estado(self):
         self.assertIn("16", conversation.fallback_reply("¿edad mínima?", CONFIG))
-        self.assertIn("revisando", conversation.fallback_reply("¿estado?", CONFIG))
+        self.assertIn("revisión", conversation.fallback_reply("¿estado?", CONFIG))
 
     def test_respuesta_generica_no_gasta_aclaraciones(self):
         self.assertIsNone(conversation.fallback_reply("hablemos de otra cosa", CONFIG))

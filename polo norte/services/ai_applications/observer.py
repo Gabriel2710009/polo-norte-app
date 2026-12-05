@@ -878,6 +878,7 @@ def status():
         "eventos_registrados": int(resumen.get("eventos", 0) or 0),
         "eventos_pendientes": int(resumen.get("pendientes", 0) or 0),
         "ultimo_evento": resumen.get("ultimo_evento"),
+        "aprobados_escrito": int(resumen.get("aprobados_escrito", 0) or 0),
         "errores": int(_state["errors"]),
         "init_error": _state["init_error"],
     }

@@ -115,6 +115,7 @@ def init():
             "channel_renamed": "BOOLEAN NOT NULL DEFAULT FALSE",
             "incident_count": "INTEGER NOT NULL DEFAULT 0",
             "provider_failures": "INTEGER NOT NULL DEFAULT 0",
+            "stage": "TEXT",
         }
         for nombre, tipo in columnas_apps.items():
             cur.execute(
@@ -426,7 +427,9 @@ def estado_resumen():
                 (SELECT COUNT(*) FROM ai_application_decisions) AS decisiones,
                 (SELECT COUNT(*) FROM ai_application_incidents
                   WHERE state = 'ABIERTO') AS incidentes_abiertos,
-                (SELECT COUNT(*) FROM ai_application_actions) AS acciones
+                (SELECT COUNT(*) FROM ai_application_actions) AS acciones,
+                (SELECT COUNT(*) FROM {_TABLE_APPS}
+                  WHERE stage = 'ESCRITO_APROBADO') AS aprobados_escrito
             """
         )
         return _row_to_dict(cur) or {}
@@ -442,6 +445,7 @@ _COLUMNAS_EDITABLES = {
     "blocked_at", "blocked_reason", "blocked_by", "archived_at",
     "purge_after", "role_temp_assigned", "channel_renamed", "incident_count",
     "user_id", "supervisor_status", "last_event_hash", "provider_failures",
+    "stage",
 }
 
 

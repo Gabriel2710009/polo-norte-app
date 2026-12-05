@@ -210,5 +210,11 @@ def validar_mensaje(contenido, proposito, config=None, aprobacion_validada=False
     if _APROBACION.search(contenido) and not (
         proposito == "RESULT_APPROVED" and aprobacion_validada
     ):
-        return False, "aprobacion_no_validada"
+        # Informar que NO está aprobada es seguro; afirmar lo contrario no.
+        informa_negativo = bool(re.search(
+            r"\bno\s+(?:est[aá]\s+)?(?:aprobad|aceptad)|todav[ií]a\s+no",
+            contenido, re.IGNORECASE,
+        ))
+        if not informa_negativo:
+            return False, "aprobacion_no_validada"
     return True, None

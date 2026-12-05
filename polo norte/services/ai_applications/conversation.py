@@ -189,6 +189,39 @@ def _natural_veredicto(valor):
     return _VEREDICTOS_NATURALES.get(valor)
 
 
+def respuesta_estado(contexto):
+    """Responde explícitamente si la postulación está aprobada o no."""
+    contexto = contexto or {}
+    veredicto = str(contexto.get("veredicto") or "")
+    estado = str(contexto.get("estado") or "")
+    if veredicto == "APPROVED":
+        return (
+            "Sí, la etapa escrita ya está aprobada. Ahora sigue la entrevista "
+            "oral con el equipo."
+        )
+    if veredicto in ("NEEDS_INFORMATION", "NEEDS_CLARIFICATION"):
+        return (
+            "Todavía no está aprobada: faltan datos o aclaraciones. Te las pido "
+            "por acá y, cuando estén, la vuelvo a evaluar."
+        )
+    if veredicto == "HUMAN_REVIEW" or estado == "HUMAN_REVIEW":
+        return (
+            "Todavía no está aprobada. Un encargado la está revisando y te aviso "
+            "por acá cuando haya novedades."
+        )
+    if estado == "BLOQUEADO":
+        return (
+            "La conversación está en pausa por seguridad. Un encargado la revisa "
+            "y puede reanudarla."
+        )
+    if estado == "PAUSADO":
+        return "La IA está en pausa en este ticket. Un encargado puede reanudarla."
+    return (
+        "Todavía está en proceso de revisión. Te aviso por acá cuando haya "
+        "novedades."
+    )
+
+
 def resumen_contexto(contexto):
     """Resume el ticket en lenguaje natural, sin códigos internos."""
     contexto = contexto or {}
@@ -282,7 +315,7 @@ def fallback_reply(texto, config=None, interlocutor=None, contexto=None):
             "además de experiencia en roleplay y trabajo en equipo."
         )
     if _ESTADO.search(texto or ""):
-        return "Estoy revisando tu postulación en este ticket. Te aviso aquí cuando haya novedades."
+        return respuesta_estado(contexto)
     if es_staff:
         return (
             f"No tengo detalle de eso{saludo_nombre}, pero si querés te cuento "

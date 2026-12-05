@@ -145,8 +145,21 @@ class TestPipeline(Base):
         resultado = [a for a in mensajes if "RESULT_APPROVED" in a["clave"]][0]
         self.assertIn("Postulación escrita aprobada", resultado["payload"])
         self.assertIn("1381196984324456458", resultado["payload"])
+        self.assertEqual(self.app.get("stage"), "ESCRITO_APROBADO")
         self.assertFalse(self.app["role_temp_assigned"])
         self.assertFalse(self.app["channel_renamed"])
+
+    def test_conserva_datos_tras_reinicio(self):
+        self.eventos = [self._evento(MENSAJE_LIMPIO, mid="100")]
+        self._run(pipeline.procesar(1, CONFIG))
+        antes = {k: (v or {}).get("normalized_value") for k, v in self.campos.items()}
+        self.assertTrue(all(antes.values()))
+
+        # "Reinicio": sin memoria, solo queda la DB (self.campos/self.preguntas).
+        self.eventos = [self._evento("hola", mid="200")]
+        self._run(pipeline.procesar(1, CONFIG))
+        despues = {k: (v or {}).get("normalized_value") for k, v in self.campos.items()}
+        self.assertEqual(antes, despues)
 
     def test_faltan_datos_y_no_repite_pregunta(self):
         self.eventos = [self._evento("Edad OOC: 20\nNombre IC: Ana")]
@@ -482,11 +495,20 @@ class TestPipeline(Base):
         self.assertTrue(any("ESCALATION" in a["clave"] for a in mensajes))
         self.assertEqual(self.notificar.await_count, 1)
 
-    def test_ticket_derivado_no_sigue_conversando(self):
+    def test_ticket_derivado_conversa_pero_no_actua(self):
         self.app["state"] = "HUMAN_REVIEW"
+        self.app["verdict"] = "HUMAN_REVIEW"
+        self.eventos = [self._evento("¿está aprobado?")]
         res = self._run(pipeline.procesar(1, CONFIG))
-        self.assertTrue(res["omitido"])
-        self.assertEqual(self.acciones, [])
+        self.assertTrue(res["solo_conversacion"])
+        self.assertEqual(res["verdict"], "HUMAN_REVIEW")
+        mensajes = [a for a in self.acciones if a["type"] == "SEND_TICKET_MESSAGE"]
+        self.assertEqual(len(mensajes), 1)
+        self.assertIn("Todavía no está aprobada", mensajes[0]["payload"])
+        self.assertFalse(any(
+            a["type"] in ("ASSIGN_ROLE", "RENAME_CHANNEL") for a in self.acciones
+        ))
+        self.assertEqual(self.aprobacion.await_count, 0)
 
     def test_ticket_ya_bloqueado_no_se_procesa(self):
         self.app["state"] = "BLOQUEADO"

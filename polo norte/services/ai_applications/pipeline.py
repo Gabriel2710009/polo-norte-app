@@ -123,8 +123,11 @@ async def _hablar(application_id, canal, config, texto, proposito,
 async def procesar(application_id, config, bot=None, channel=None):
     """Procesa el estado actual de un ticket. Devuelve un resumen."""
     app = db.obtener_aplicacion_por_id(application_id)
-    if not app or app.get("state") in ("BLOQUEADO", "HUMAN_REVIEW", "ARCHIVADO"):
+    if not app or app.get("state") in ("BLOQUEADO", "ARCHIVADO"):
         return {"omitido": True, "motivo": "estado_terminal"}
+    # En revisión humana la IA puede conversar, pero nunca aprobar ni ejecutar
+    # acciones: la intervención del staff tiene prioridad.
+    solo_conversacion = app.get("state") == "HUMAN_REVIEW"
 
     eventos = _eventos_autorizados(
         db.obtener_eventos(application_id, limite=60)
@@ -170,6 +173,10 @@ async def procesar(application_id, config, bot=None, channel=None):
         config,
         interlocutor=interlocutor,
     )
+    payload["estado_ticket"] = {
+        "estado": app.get("state"),
+        "ultimo_veredicto": app.get("verdict"),
+    }
 
     modo = str(config.get("mode", "dry_run")).lower()
     usar_modelo = bool(
@@ -297,6 +304,33 @@ async def procesar(application_id, config, bot=None, channel=None):
         return {"verdict": "HUMAN_REVIEW", "origen": origen, "motivo": clase,
                 "mensajes": {"ESCALATION": aviso}}
 
+    if solo_conversacion:
+        contenido_previo = [e for e in eventos if (e.get("content") or "").strip()]
+        ultimo = contenido_previo[-1].get("content", "") if contenido_previo else ""
+        contexto = {
+            "estado": app.get("state"),
+            "veredicto": app.get("verdict") or "HUMAN_REVIEW",
+            "campos": extraction.snapshot(campos),
+            "preguntas": [p.get("question_text") for p in preguntas_previas],
+        }
+        texto_reply = resultado.get("reply")
+        if not texto_reply:
+            texto_reply = conversation.fallback_reply(
+                ultimo, config, interlocutor=interlocutor, contexto=contexto
+            ) or conversation.respuesta_estado(contexto)
+        ok, razon = messages.validar_mensaje(texto_reply, "REPLY", config)
+        if not ok:
+            logger.warning("[AI] reply_revision_rechazado razon=%s", razon)
+            texto_reply = None
+        envio = None
+        if texto_reply:
+            envio = await _hablar(
+                application_id, channel, config, texto_reply, "REPLY",
+                reply_to=original_id, bot=bot,
+            )
+        return {"verdict": "HUMAN_REVIEW", "origen": origen,
+                "solo_conversacion": True, "mensajes": {"REPLY": envio}}
+
     # Si el proveedor falla repetidamente, se deja de intentar y se deriva.
     limite_fallos = int(config.get("provider_failure_limit", 3))
     if fallos_proveedor >= limite_fallos:
@@ -373,6 +407,7 @@ async def procesar(application_id, config, bot=None, channel=None):
                 ultimo_contenido, config, interlocutor=interlocutor,
                 contexto={
                     "estado": app.get("state"),
+                    "veredicto": res["verdict"],
                     "campos": extraction.snapshot(campos),
                     "preguntas": [
                         p.get("question_text") for p in preguntas_previas
@@ -548,6 +583,7 @@ async def _aprobar_escrito(application_id, app, res, config, bot, channel,
         application_id,
         role_temp_assigned=estados.get("ASSIGN_ROLE", {}).get("status") == "EJECUTADO",
         channel_renamed=estados.get("RENAME_CHANNEL", {}).get("status") == "EJECUTADO",
+        stage="ESCRITO_APROBADO",
     )
     # Solo se comunica la aprobación si el backend la validó y ninguna
     # acción preparada terminó en error.
