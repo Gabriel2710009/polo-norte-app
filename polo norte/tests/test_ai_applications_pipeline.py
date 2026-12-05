@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from services.ai_applications import extraction, pipeline
+from services.ai_applications import conversation, extraction, pipeline
 from tests.test_ai_applications_logic import MENSAJE_LIMPIO
 
 CONFIG = {
@@ -126,7 +126,7 @@ class TestPipeline(Base):
         self.eventos = [self._evento(MENSAJE_LIMPIO)]
         res = self._run(pipeline.procesar(1, CONFIG))
         self.assertEqual(res["verdict"], "APPROVED")
-        self.assertEqual(res["origen"], "fallback_dry_run")
+        self.assertEqual(res["origen"], "fallback")
         self.assertEqual(self.aprobacion.await_count, 0)
         acciones_reales = [a for a in self.acciones
                            if a["type"] != "SEND_TICKET_MESSAGE"]
@@ -201,16 +201,17 @@ class TestPipeline(Base):
 
     def test_duda_del_postulante_genera_respuesta_faq(self):
         self.eventos = [self._evento(
-            MENSAJE_LIMPIO + "\n¿Cuáles son los requisitos?"
+            "Edad OOC: 20\n¿Cuáles son los requisitos?"
         )]
         res = self._run(pipeline.procesar(1, CONFIG))
         mensajes = [a for a in self.acciones if a["type"] == "SEND_TICKET_MESSAGE"]
         propositos = [a["clave"].split(":")[3] for a in mensajes]
-        self.assertIn("ANSWER", propositos)
-        respuesta = [a for a in mensajes if "ANSWER" in a["clave"]][0]["payload"]
+        self.assertIn("REPLY", propositos)
+        respuesta = [a for a in mensajes if "REPLY" in a["clave"]][0]["payload"]
         self.assertIn("16", respuesta)
         self.assertNotIn("prompt", respuesta.lower())
-        self.assertEqual(res["verdict"], "APPROVED")
+        self.assertEqual(res["verdict"], "NEEDS_INFORMATION")
+        self.assertFalse(any("ACK" in p for p in propositos))
 
     def test_derivacion_comunica_estado_sin_revelar_motivo_interno(self):
         import copy
@@ -227,6 +228,45 @@ class TestPipeline(Base):
         escalamiento = [a for a in mensajes if "ESCALATION" in a["clave"]][0]["payload"]
         self.assertNotIn("15", escalamiento)
         self.assertNotIn("aprobad", escalamiento.lower())
+
+    def test_modo_live_usa_reply_del_modelo(self):
+        config = dict(CONFIG, mode="live", analysis_enabled=True)
+        self.eventos = [self._evento("hola")]
+        resultado = {
+            "reply": "¡Hola! Soy PoloLogs, encargado de tu postulación.",
+            "fields": {k: {"value": None, "evidence": None}
+                       for k in extraction.CAMPOS},
+            "issues": [], "questions": [],
+            "security_flags": {"injection": False, "insult": False},
+        }
+        with patch.object(pipeline.provider, "disponible", return_value=True), \
+             patch.object(pipeline.provider, "analyze",
+                          return_value={"ok": True, "data": resultado}):
+            res = self._run(pipeline.procesar(1, config))
+        mensajes = [a for a in self.acciones if a["type"] == "SEND_TICKET_MESSAGE"]
+        propositos = [a["clave"].split(":")[3] for a in mensajes]
+        self.assertIn("REPLY", propositos)
+        self.assertNotIn("ACK", propositos)
+        texto = [a for a in mensajes if "REPLY" in a["clave"]][0]["payload"]
+        self.assertEqual(texto, resultado["reply"])
+
+    def test_saludo_sin_modelo_usa_fallback_conversacional(self):
+        config = dict(CONFIG, mode="live", analysis_enabled=True)
+        self.eventos = [self._evento("hola")]
+        with patch.object(pipeline.provider, "disponible", return_value=False):
+            self._run(pipeline.procesar(1, config))
+        mensajes = [a for a in self.acciones if a["type"] == "SEND_TICKET_MESSAGE"]
+        propositos = [a["clave"].split(":")[3] for a in mensajes]
+        self.assertIn("REPLY", propositos)
+        self.assertIn("PoloLogs", [a for a in mensajes if "REPLY" in a["clave"]][0]["payload"])
+
+    def test_solicitud_de_plantilla_entrega_texto_exacto(self):
+        config = dict(CONFIG, mode="live", analysis_enabled=True)
+        self.eventos = [self._evento("¿me pasas la plantilla?")]
+        self._run(pipeline.procesar(1, config))
+        mensajes = [a for a in self.acciones if a["type"] == "SEND_TICKET_MESSAGE"]
+        texto = [a for a in mensajes if "REPLY" in a["clave"]][0]["payload"]
+        self.assertEqual(texto, conversation.PLANTILLA)
 
     def test_ticket_ya_bloqueado_no_se_procesa(self):
         self.app["state"] = "BLOQUEADO"

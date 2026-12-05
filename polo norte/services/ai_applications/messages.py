@@ -8,7 +8,7 @@ IDs internos, modelos, credenciales ni aprobaciones no validadas.
 import re
 
 PROPOSITOS = (
-    "QUESTION", "CLARIFICATION", "ACK", "ANSWER",
+    "QUESTION", "CLARIFICATION", "ACK", "ANSWER", "REPLY",
     "RESULT_APPROVED", "ESCALATION",
 )
 

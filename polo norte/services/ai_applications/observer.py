@@ -250,11 +250,7 @@ async def setup(bot):
         _state["errors"] += 1
         logger.warning("[AI_F1] error_cargando_config error=%s", e)
 
-    _mode = str(_config.get("mode", "dry_run") or "dry_run").lower()
-    if _mode != "dry_run":
-        # F1 solo puede operar en dry_run, regardless de lo que haya en BD.
-        logger.warning("[AI_F1] modo_forzado_dry_run mode_anterior=%s", _mode)
-        _mode = "dry_run"
+    _mode = str(_config.get("mode", "live") or "live").lower()
 
     try:
         ai_applications_db.init()

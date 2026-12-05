@@ -18,8 +18,8 @@ SECCIONES = [
             "La IA puede conversar en el ticket: hace preguntas, solicita aclaraciones, "
             "confirma información, responde dudas sobre el proceso y avisa cuando el "
             "caso se deriva al equipo.\n\n"
-            "El modo actual es `dry_run`: los mensajes se generan y registran, "
-            "pero no se publican en Discord."
+            "El modo operativo es `live`: las respuestas se publican en el ticket "
+            "como respuesta al mensaje original y quedan auditadas."
         ),
     },
     {

@@ -69,6 +69,10 @@ class Base(unittest.TestCase):
         obs._bot = None
         obs._config = dict(config_manager.DEFAULT_AI_APPLICATIONS_CONFIG)
         obs._config["enabled"] = True
+        # Los tests de observación siguen aislados del pipeline y de envíos reales.
+        obs._config["analysis_enabled"] = False
+        obs._config["actions_enabled"] = False
+        obs._config["mode"] = "dry_run"
         obs._initialized = True
         obs._mode = "dry_run"
         obs._supervisor_status = "DESCONOCIDO"

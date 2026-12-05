@@ -126,6 +126,21 @@ def init():
             INSERT INTO {_TABLE_AI_APPLICATIONS} (id) VALUES (1)
             ON CONFLICT (id) DO NOTHING
         """)
+        # Activación controlada: sobrescribe valores persistidos de fases
+        # anteriores que dejaron el módulo observando pero sin responder.
+        cur.execute(f"""
+            UPDATE {_TABLE_AI_APPLICATIONS}
+            SET config = COALESCE(config, '{{}}'::jsonb) || %s::jsonb,
+                updated_at = NOW(),
+                updated_by = 'init_enable_live'
+            WHERE id = 1
+        """, (json.dumps({
+            "enabled": True,
+            "analysis_enabled": True,
+            "actions_enabled": True,
+            "mode": "live",
+            "prompt_version": "ai-apps-chat-v1",
+        }),))
 
         conn.commit()
         logger.info("Tablas de configuraci�n global listas (PostgreSQL)")

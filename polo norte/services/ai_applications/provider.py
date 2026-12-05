@@ -53,7 +53,7 @@ def _extraer_json(texto):
     return json.loads(texto[inicio:fin + 1])
 
 
-def analyze(payload, config):
+def analyze(payload, config, system_prompt=None):
     """Devuelve {"ok": bool, "data": dict|None, "error": str|None}."""
     if not disponible(config):
         return {"ok": False, "data": None, "error": "PROVEEDOR_NO_DISPONIBLE"}
@@ -66,7 +66,7 @@ def analyze(payload, config):
     cuerpo = {
         "model": config["model"],
         "messages": [
-            {"role": "system", "content": prompts.SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt or prompts.SYSTEM_PROMPT},
             {"role": "user", "content": prompts.serializar(payload)},
         ],
         "temperature": 0,

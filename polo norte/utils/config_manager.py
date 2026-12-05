@@ -136,8 +136,8 @@ DEFAULT_DESPEDIR_CONFIG = {
 # a un módulo antiguo eliminado y no forman parte de este sistema.
 
 DEFAULT_AI_APPLICATIONS_CONFIG = {
-    "enabled": False,
-    "mode": "dry_run",
+    "enabled": True,
+    "mode": "live",
     "role_temporal_id": 1352785931131813930,
     "verified_role_id": 1306131425304514611,
     "supervisor_channel_id": 1414583118198870026,
@@ -146,14 +146,14 @@ DEFAULT_AI_APPLICATIONS_CONFIG = {
     "debounce_seconds": 3.0,
     # Feature flags: ambas quedan desactivadas. mode=dry_run impide además
     # cualquier llamada al modelo y cualquier acción real sobre Discord.
-    "analysis_enabled": False,
-    "actions_enabled": False,
+    "analysis_enabled": True,
+    "actions_enabled": True,
     # Proveedor y modelo acordados. La API key se lee de NVIDIA_API_KEY,
     # nunca se guarda en esta configuración.
     "provider": "nvidia",
     "model": "nemotron-3.5-lightning-30b-a3b",
     "nvidia_endpoint": "https://integrate.api.nvidia.com/v1",
-    "prompt_version": "ai-apps-v1",
+    "prompt_version": "ai-apps-chat-v1",
     "request_timeout_seconds": 20,
     "max_retries": 2,
     "max_input_chars": 6000,
@@ -182,8 +182,6 @@ def load_ai_applications_config() -> dict:
     guardada = config_db.cargar_ai_applications(datos=config)
     if guardada:
         config.update(guardada)
-    # F1 nunca puede salir de dry_run.
-    config["mode"] = "dry_run"
     return config
 
 

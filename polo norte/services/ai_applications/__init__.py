@@ -6,12 +6,14 @@ quedan simuladas.
 """
 
 from services.ai_applications import (
-    actions, authors, decision, events, extraction, lifecycle, messages, notifications,
+    actions, authors, conversation, decision, events, extraction, lifecycle,
+    messages, notifications,
     observer, pipeline, prompts, provider, retention, security,
 )
 
 __all__ = [
-    "actions", "authors", "decision", "events", "extraction", "lifecycle", "messages",
+    "actions", "authors", "conversation", "decision", "events", "extraction",
+    "lifecycle", "messages",
     "notifications", "observer", "pipeline", "prompts", "provider",
     "retention", "security",
 ]

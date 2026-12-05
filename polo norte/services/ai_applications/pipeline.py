@@ -11,8 +11,8 @@ from datetime import datetime, timezone
 
 from database import ai_applications_db as db
 from services.ai_applications import (
-    actions, decision as decision_module, extraction, messages, notifications,
-    prompts, provider, security,
+    actions, conversation, decision as decision_module, extraction, messages,
+    notifications, prompts, provider, security,
 )
 
 logger = logging.getLogger("AIApplicationsPipeline")
@@ -105,7 +105,7 @@ async def procesar(application_id, config, bot=None, channel=None):
     campos_previos = {
         clave: fila for clave, fila in db.obtener_campos(application_id).items()
     }
-    payload = prompts.construir_payload(
+    payload = conversation.construir_payload(
         [
             {
                 "content": e.get("content"),
@@ -126,12 +126,21 @@ async def procesar(application_id, config, bot=None, channel=None):
         and provider.disponible(config)
     )
     if usar_modelo:
-        respuesta = provider.analyze(payload, config)
+        respuesta = provider.analyze(
+            payload, config, system_prompt=conversation.SYSTEM_PROMPT
+        )
         resultado = respuesta.get("data") or extraction.extraer_de_texto(texto)
         origen = "modelo" if respuesta.get("ok") else "fallback"
     else:
         resultado = extraction.extraer_de_texto(texto)
-        origen = "fallback_dry_run"
+        origen = "fallback"
+
+    valido, error_schema = conversation.validar_respuesta(resultado, config)
+    if not valido:
+        logger.warning("[AI] respuesta_conversacional_invalida error=%s", error_schema)
+        resultado = extraction.extraer_de_texto(texto)
+        resultado["reply"] = None
+        origen = "fallback"
 
     flags = security.combinar(clasificacion, resultado.get("security_flags"))
     campos = extraction.fusionar(resultado, campos_previos, eventos)
@@ -208,17 +217,33 @@ async def procesar(application_id, config, bot=None, channel=None):
 
     salientes = {}
     con_contenido = [e for e in eventos if (e.get("content") or "").strip()]
-    if con_contenido and config.get("ack_enabled", True):
+    ultimo_contenido = con_contenido[-1].get("content", "") if con_contenido else ""
+
+    # Una sola respuesta conversacional por intervención: saludo, plantilla,
+    # respuesta del modelo o FAQ determinista. Nunca ACK + respuesta duplicada.
+    reply_texto = None
+    if res["verdict"] not in ("APPROVED", "HUMAN_REVIEW"):
+        if conversation.es_solicitud_plantilla(ultimo_contenido):
+            reply_texto = conversation.PLANTILLA
+        else:
+            reply_texto = resultado.get("reply")
+        if not reply_texto and config.get("answers_enabled", True):
+            reply_texto = conversation.fallback_reply(ultimo_contenido, config)
+        if reply_texto:
+            ok, razon = messages.validar_mensaje(reply_texto, "REPLY", config)
+            if not ok:
+                logger.warning("[AI] reply_rechazado razon=%s", razon)
+                reply_texto = None
+            else:
+                salientes["REPLY"] = await _hablar(
+                    application_id, channel, config, reply_texto, "REPLY",
+                    reply_to=original_id,
+                )
+
+    if not reply_texto and con_contenido and config.get("ack_enabled", True):
         salientes["ACK"] = await _hablar(
             application_id, channel, config,
-            messages.compose_ack(con_contenido[-1].get("content", "")), "ACK",
-            reply_to=original_id,
-        )
-    ultimo_contenido = con_contenido[-1].get("content", "") if con_contenido else ""
-    if "?" in ultimo_contenido and config.get("answers_enabled", True):
-        salientes["ANSWER"] = await _hablar(
-            application_id, channel, config,
-            messages.compose_answer(ultimo_contenido, config), "ANSWER",
+            messages.compose_ack(ultimo_contenido), "ACK",
             reply_to=original_id,
         )
 

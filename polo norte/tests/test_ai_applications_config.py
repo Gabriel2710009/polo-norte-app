@@ -13,8 +13,8 @@ class TestDefaults(unittest.TestCase):
 
     def test_valores_definidos(self):
         c = config_manager.DEFAULT_AI_APPLICATIONS_CONFIG
-        self.assertFalse(c["enabled"])
-        self.assertEqual(c["mode"], "dry_run")
+        self.assertTrue(c["enabled"])
+        self.assertEqual(c["mode"], "live")
         self.assertEqual(c["role_temporal_id"], 1352785931131813930)
         self.assertEqual(c["supervisor_channel_id"], 1414583118198870026)
         self.assertEqual(c["approved_channel_name"], "espera-entrevista")
@@ -29,12 +29,12 @@ class TestDefaults(unittest.TestCase):
 
 class TestCarga(unittest.TestCase):
 
-    def test_completa_claves_ausentes_y_fuerza_dry_run(self):
+    def test_completa_claves_ausentes_y_respeta_mode_live(self):
         guardada = {"enabled": True, "mode": "live", "max_clarifications": 5}
         with patch.object(config_db, "cargar_ai_applications", return_value=guardada):
             c = config_manager.load_ai_applications_config()
         self.assertTrue(c["enabled"])
-        self.assertEqual(c["mode"], "dry_run")
+        self.assertEqual(c["mode"], "live")
         self.assertEqual(c["max_clarifications"], 5)
         self.assertEqual(c["supervisor_channel_id"], 1414583118198870026)
 
@@ -96,6 +96,8 @@ class TestConfigDb(unittest.TestCase):
             config_db.init()
         sqls = " ".join(sql for sql, _ in conn.cur.executed)
         self.assertIn("CREATE TABLE IF NOT EXISTS config_ai_applications", sqls)
+        self.assertIn("UPDATE config_ai_applications", sqls)
+        self.assertIn("init_enable_live", sqls)
 
     def test_cargar_y_guardar(self):
         conn = FakeConn()
