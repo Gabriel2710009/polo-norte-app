@@ -3,7 +3,7 @@ import json
 import os
 import sys
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -68,6 +68,26 @@ class TestProveedor(unittest.TestCase):
         self.assertTrue(res["ok"], res["error"])
         self.assertEqual(res["data"], datos)
 
+    def test_contenido_como_lista_se_normaliza(self):
+        datos = {"fields": {k: {"value": None, "evidence": None}
+                            for k in extraction.CAMPOS},
+                 "issues": [], "questions": [],
+                 "security_flags": {"injection": False, "insult": False}}
+        cuerpo = json.dumps({
+            "choices": [{"message": {"content": [{"text": json.dumps(datos)}]}}],
+            "usage": {"total_tokens": 1},
+        }).encode("utf-8")
+
+        class _R:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return cuerpo
+
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake"}, clear=False), \
+             patch("urllib.request.urlopen", return_value=_R()):
+            res = analyze_sync({"mensajes": "x"}, CONFIG)
+        self.assertTrue(res["ok"], res["error"])
+
     def test_schema_invalido_no_se_acepta(self):
         with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake-key"}, clear=False), \
              patch("urllib.request.urlopen", return_value=_respuesta('{"fields": []}')):
@@ -82,6 +102,21 @@ class TestProveedor(unittest.TestCase):
             res = analyze_sync({"mensajes": "x"}, CONFIG)
         self.assertFalse(res["ok"])
         self.assertIsNone(res["data"])
+
+    def test_reintentos_configurables_antes_de_fallback(self):
+        config = dict(CONFIG, max_retries=4)
+        llamadas = []
+
+        def urlopen(req, timeout=None):
+            llamadas.append(1)
+            raise Exception("sin red")
+
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake"}, clear=False), \
+             patch("urllib.request.urlopen", side_effect=urlopen), \
+             patch("asyncio.sleep", new_callable=AsyncMock):
+            res = analyze_sync({"mensajes": "x"}, config)
+        self.assertFalse(res["ok"])
+        self.assertEqual(len(llamadas), 5)
 
     def test_presupuesto_agotado(self):
         from datetime import date

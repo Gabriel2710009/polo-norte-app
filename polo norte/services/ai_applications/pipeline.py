@@ -126,12 +126,23 @@ async def procesar(application_id, config, bot=None, channel=None):
         and modo == "live"
         and provider.disponible(config)
     )
+    fallos_proveedor = int(app.get("provider_failures") or 0)
     if usar_modelo:
         respuesta = await provider.analyze(
             payload, config, system_prompt=conversation.SYSTEM_PROMPT
         )
-        resultado = respuesta.get("data") or extraction.extraer_de_texto(texto)
-        origen = "modelo" if respuesta.get("ok") else "fallback"
+        if respuesta.get("ok"):
+            fallos_proveedor = 0
+            resultado = respuesta.get("data") or extraction.extraer_de_texto(texto)
+            origen = "modelo"
+        else:
+            fallos_proveedor += 1
+            resultado = extraction.extraer_de_texto(texto)
+            origen = "fallback"
+            logger.warning(
+                "[AI] proveedor_fallo app=%s intentos_fallidos=%s error=%s",
+                application_id, fallos_proveedor, respuesta.get("error"),
+            )
     else:
         resultado = extraction.extraer_de_texto(texto)
         origen = "fallback"
@@ -175,6 +186,7 @@ async def procesar(application_id, config, bot=None, channel=None):
         application_id,
         last_analysis_at=datetime.now(timezone.utc),
         verdict=res["verdict"],
+        provider_failures=fallos_proveedor,
     )
 
     # Seguridad: bloqueo persistente y aviso. Ninguna acción automática sigue.
@@ -228,6 +240,32 @@ async def procesar(application_id, config, bot=None, channel=None):
             notifications.embed_incidente(application_id, resumen, app.get("channel_id")),
         )
         return {"verdict": "HUMAN_REVIEW", "origen": origen, "motivo": clase,
+                "mensajes": {"ESCALATION": aviso}}
+
+    # Si el proveedor falla repetidamente, se deja de intentar y se deriva.
+    limite_fallos = int(config.get("provider_failure_limit", 3))
+    if fallos_proveedor >= limite_fallos:
+        db.actualizar_aplicacion(application_id, state="HUMAN_REVIEW")
+        aviso = await _hablar(
+            application_id, channel, config,
+            messages.compose_escalation(config), "ESCALATION",
+            referencia=f"proveedor:{application_id}", reply_to=original_id, bot=bot,
+        )
+        await notifications.notificar_logs(
+            bot, config, application_id,
+            notifications.embed_decision(
+                application_id,
+                {
+                    "verdict": "HUMAN_REVIEW",
+                    "reasons": [
+                        f"Proveedor de IA no disponible tras {fallos_proveedor} intentos"
+                    ],
+                },
+                app.get("channel_id"),
+            ),
+        )
+        return {"verdict": "HUMAN_REVIEW", "origen": origen,
+                "motivo": "proveedor_no_disponible",
                 "mensajes": {"ESCALATION": aviso}}
 
     salientes = {}

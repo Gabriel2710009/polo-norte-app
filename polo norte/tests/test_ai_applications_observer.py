@@ -308,6 +308,30 @@ class TestRecuperacionYModo(Base):
             self._run(obs._recover_pending())
         procesar.assert_awaited_once()
 
+    def test_muestra_escribiendo_mientras_analiza(self):
+        class _Typing:
+            entrado = False
+
+            async def __aenter__(self):
+                _Typing.entrado = True
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        obs._config["analysis_enabled"] = True
+        obs._config["typing_enabled"] = True
+        canal = Mock()
+        canal.typing.return_value = _Typing()
+        self.bot.get_channel.return_value = canal
+        with patch.object(adb, "marcar_procesados", return_value=1), \
+             patch.object(adb, "obtener_aplicacion",
+                          return_value={"id": 1, "state": "OBSERVANDO"}), \
+             patch.object(obs.pipeline, "procesar", new_callable=AsyncMock,
+                          return_value={"verdict": "APPROVED"}):
+            self._run(obs._flush("5001", [1]))
+        self.assertTrue(_Typing.entrado)
+
     def test_pausar_guarda_config(self):
         with patch.object(config_manager, "save_ai_applications_config") as guardar:
             obs.set_enabled(False, "admin")

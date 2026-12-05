@@ -281,6 +281,21 @@ class TestPipeline(Base):
         self.assertNotIn("QUESTIONS", res.get("mensajes", {}))
         self.assertEqual(self.app.get("clarification_attempts", 0), 0)
 
+    def test_fallos_repetidos_del_proveedor_derivan(self):
+        config = dict(CONFIG, mode="live", analysis_enabled=True,
+                      provider_failure_limit=3)
+        self.app["provider_failures"] = 2
+        self.eventos = [self._evento("hola")]
+        with patch.object(pipeline.provider, "disponible", return_value=True), \
+             patch.object(pipeline.provider, "analyze", new_callable=AsyncMock,
+                          return_value={"ok": False, "data": None, "error": "x"}):
+            res = self._run(pipeline.procesar(1, config))
+        self.assertEqual(res["verdict"], "HUMAN_REVIEW")
+        self.assertEqual(res["motivo"], "proveedor_no_disponible")
+        mensajes = [a for a in self.acciones if a["type"] == "SEND_TICKET_MESSAGE"]
+        self.assertTrue(any("ESCALATION" in a["clave"] for a in mensajes))
+        self.assertEqual(self.notificar.await_count, 1)
+
     def test_ticket_derivado_no_sigue_conversando(self):
         self.app["state"] = "HUMAN_REVIEW"
         res = self._run(pipeline.procesar(1, CONFIG))

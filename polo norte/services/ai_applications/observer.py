@@ -144,7 +144,21 @@ async def _flush(channel_id, event_ids):
         ):
             return
         canal = _bot.get_channel(int(channel_id)) if _bot is not None else None
-        resultado = await pipeline.procesar(app["id"], _config, bot=_bot, channel=canal)
+        if canal is not None and _config.get("typing_enabled", True):
+            try:
+                async with canal.typing():
+                    resultado = await pipeline.procesar(
+                        app["id"], _config, bot=_bot, channel=canal
+                    )
+            except AttributeError:
+                # Canales mock o sin soporte de typing.
+                resultado = await pipeline.procesar(
+                    app["id"], _config, bot=_bot, channel=canal
+                )
+        else:
+            resultado = await pipeline.procesar(
+                app["id"], _config, bot=_bot, channel=canal
+            )
         logger.info(
             "[AI] analisis_completado app=%s veredicto=%s origen=%s",
             app["id"], resultado.get("verdict"), resultado.get("origen"),

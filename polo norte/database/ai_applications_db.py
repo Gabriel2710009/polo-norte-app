@@ -114,6 +114,7 @@ def init():
             "role_temp_assigned": "BOOLEAN NOT NULL DEFAULT FALSE",
             "channel_renamed": "BOOLEAN NOT NULL DEFAULT FALSE",
             "incident_count": "INTEGER NOT NULL DEFAULT 0",
+            "provider_failures": "INTEGER NOT NULL DEFAULT 0",
         }
         for nombre, tipo in columnas_apps.items():
             cur.execute(
@@ -440,7 +441,7 @@ _COLUMNAS_EDITABLES = {
     "state", "verdict", "clarification_attempts", "last_analysis_at",
     "blocked_at", "blocked_reason", "blocked_by", "archived_at",
     "purge_after", "role_temp_assigned", "channel_renamed", "incident_count",
-    "user_id", "supervisor_status", "last_event_hash",
+    "user_id", "supervisor_status", "last_event_hash", "provider_failures",
 }
 
 

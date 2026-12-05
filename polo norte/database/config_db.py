@@ -141,6 +141,9 @@ def init():
             "mode": "live",
             "interviewer_role_id": 1307612928211554386,
             "discord_reply_delay_seconds": 2.0,
+            "max_retries": 4,
+            "provider_failure_limit": 3,
+            "typing_enabled": True,
             "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
             "prompt_version": "ai-apps-chat-v1",
         }),))

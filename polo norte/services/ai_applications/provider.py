@@ -93,7 +93,17 @@ async def analyze(payload, config, system_prompt=None):
         try:
             req = urllib_request.Request(url, data=datos, headers=cabeceras, method="POST")
             crudo = await asyncio.to_thread(_peticion, req, timeout)
-            contenido = crudo["choices"][0]["message"]["content"]
+            mensaje = crudo["choices"][0]["message"]
+            contenido = mensaje.get("content")
+            if contenido is None:
+                contenido = mensaje.get("reasoning_content") or mensaje.get("reasoning")
+            if isinstance(contenido, list):
+                contenido = "".join(
+                    parte.get("text", "") if isinstance(parte, dict) else str(parte)
+                    for parte in contenido
+                )
+            elif isinstance(contenido, dict):
+                contenido = json.dumps(contenido, ensure_ascii=False)
             resultado = _extraer_json(contenido)
             valido, error = validar_resultado(resultado)
             if not valido:
