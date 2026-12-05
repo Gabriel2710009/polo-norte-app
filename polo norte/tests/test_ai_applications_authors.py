@@ -1,0 +1,217 @@
+import asyncio
+import os
+import sys
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import discord
+
+from services.ai_applications import authors, observer, pipeline
+
+VERIFICADO = 1306131425304514611
+BOT_ID = 999
+CANAL_ID = 5001
+POSTULANTE = "111"
+APP = {
+    "id": 1, "channel_id": str(CANAL_ID), "user_id": POSTULANTE,
+    "state": "OBSERVANDO",
+}
+
+
+class Base(unittest.TestCase):
+
+    def setUp(self):
+        self.loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self.loop)
+        self.eventos = []
+        self.respuestas = []
+        self.bot = Mock()
+        self.bot.user.id = BOT_ID
+
+        self._cat_original = None
+
+        def registrar(**kwargs):
+            self.eventos.append(kwargs)
+            return len(self.eventos)
+
+        async def responder(app_id, canal, config, texto, proposito,
+                            aprobacion_validada=False, referencia=None,
+                            reply_to=None):
+            self.respuestas.append({
+                "proposito": proposito, "texto": texto,
+                "referencia": referencia, "app_id": app_id,
+                "reply_to": reply_to,
+            })
+            return {"status": "SIMULADO"}
+
+        self.parches = [
+            patch.object(observer, "_active", return_value=True),
+            patch.object(observer, "_bot", self.bot),
+            patch.object(observer, "_app_del_canal", return_value=dict(APP)),
+            patch.object(observer, "observe_channel", return_value=1),
+            patch.object(observer.ai_applications_db, "registrar_evento",
+                         side_effect=registrar),
+            patch.object(observer.notifications, "enviar_mensaje_ticket",
+                         side_effect=responder),
+            patch.object(observer.ai_applications_db, "registrar_incidente",
+                         return_value=1),
+            patch.object(observer.ai_applications_db, "listar_incidentes",
+                         return_value=[]),
+            patch.object(observer.ai_applications_db, "actualizar_aplicacion"),
+        ]
+        for p in self.parches:
+            p.start()
+
+    def tearDown(self):
+        for p in reversed(self.parches):
+            p.stop()
+        self.loop.close()
+
+    def _run(self, coro):
+        return self.loop.run_until_complete(coro)
+
+    def _rol(self, rid):
+        return SimpleNamespace(id=rid)
+
+    def _autor(self, uid, roles=None, admin=False, manage_roles=False, bot=False):
+        autor = Mock(spec=discord.Member)
+        autor.id = uid
+        autor.bot = bot
+        autor.roles = roles or []
+        autor.guild_permissions = Mock()
+        autor.guild_permissions.administrator = admin
+        autor.guild_permissions.manage_roles = manage_roles
+        return autor
+
+    def _mensaje(self, autor, mencion=False, contenido="Edad OOC: 20"):
+        msg = Mock()
+        msg.id = 123
+        msg.content = contenido
+        msg.author = autor
+        msg.mentions = [SimpleNamespace(id=BOT_ID)] if mencion else []
+        msg.channel = Mock()
+        msg.channel.id = CANAL_ID
+        msg.channel.category_id = 1
+        msg.channel.guild = Mock()
+        msg.channel.guild.id = 1
+        msg.created_at = None
+        return msg
+
+    def _procesar(self, mensaje, es_staff=None):
+        return self._run(observer.observe_message(
+            mensaje, self.bot, es_staff=es_staff
+        ))
+
+
+class TestPoliticaAutor(Base):
+
+    def test_01_postulante_sin_verificado_responde(self):
+        self._procesar(self._mensaje(self._autor(int(POSTULANTE))))
+        self.assertEqual(len(self.eventos), 1)
+        self.assertEqual(self.eventos[0]["autor_categoria"], "POSTULANTE")
+        self.assertEqual(self.respuestas, [])
+
+    def test_02_usuario_verificado_responde(self):
+        autor = self._autor(222, roles=[self._rol(VERIFICADO)])
+        self._procesar(self._mensaje(autor))
+        self.assertEqual(len(self.eventos), 1)
+        self.assertEqual(self.eventos[0]["autor_categoria"], "VERIFICADO")
+
+    def test_03_administrador_sin_mencion_no_responde(self):
+        autor = self._autor(333, admin=True)
+        self._procesar(self._mensaje(autor), es_staff=True)
+        self.assertEqual(self.eventos, [])
+        self.assertEqual(self.respuestas, [])
+
+    def test_04_administrador_con_mencion_responde_puntualmente(self):
+        autor = self._autor(333, admin=True)
+        self._procesar(self._mensaje(autor, mencion=True), es_staff=True)
+        self.assertEqual(self.eventos, [])
+        self.assertEqual(len(self.respuestas), 1)
+        self.assertEqual(self.respuestas[0]["proposito"], "ANSWER")
+        self.assertIn("mencion:123", self.respuestas[0]["referencia"])
+
+    def test_05_staff_sin_mencion_no_responde(self):
+        autor = self._autor(444, manage_roles=True)
+        self._procesar(self._mensaje(autor), es_staff=True)
+        self.assertEqual(self.eventos, [])
+        self.assertEqual(self.respuestas, [])
+
+    def test_06_staff_con_mencion_responde_puntualmente(self):
+        autor = self._autor(444, manage_roles=True)
+        self._procesar(self._mensaje(autor, mencion=True), es_staff=True)
+        self.assertEqual(self.eventos, [])
+        self.assertEqual(len(self.respuestas), 1)
+
+    def test_07_usuario_comun_sin_mencion_no_responde(self):
+        self._procesar(self._mensaje(self._autor(555)))
+        self.assertEqual(self.eventos, [])
+        self.assertEqual(self.respuestas, [])
+
+    def test_08_usuario_comun_con_mencion_responde_puntualmente(self):
+        self._procesar(self._mensaje(self._autor(555), mencion=True))
+        self.assertEqual(self.eventos, [])
+        self.assertEqual(len(self.respuestas), 1)
+        self.assertEqual(self.respuestas[0]["app_id"], 1)
+
+    def test_09_nombre_escrito_no_cuenta_como_mencion(self):
+        mensaje = self._mensaje(
+            self._autor(555), contenido="PoloLogsBot, ¿cuáles son los requisitos?"
+        )
+        self._procesar(mensaje)
+        self.assertEqual(self.eventos, [])
+        self.assertEqual(self.respuestas, [])
+
+    def test_10_tercero_nunca_modifica_datos_del_postulante(self):
+        autor = self._autor(555, admin=True)
+        with patch.object(observer, "observe_channel") as observar, \
+             patch.object(observer.ai_applications_db, "actualizar_aplicacion") as actualizar:
+            self._procesar(self._mensaje(autor, mencion=True), es_staff=True)
+        observar.assert_not_called()
+        actualizar.assert_not_called()
+        self.assertEqual(self.eventos, [])
+
+    def test_11_mensaje_del_propio_bot_no_genera_respuesta(self):
+        autor = self._autor(BOT_ID, bot=True)
+        self._procesar(self._mensaje(autor, mencion=True))
+        self.assertEqual(self.eventos, [])
+        self.assertEqual(self.respuestas, [])
+
+    def test_postulante_con_otros_roles_sigue_conversando(self):
+        autor = self._autor(int(POSTULANTE), admin=True,
+                            roles=[self._rol(VERIFICADO)])
+        self._procesar(self._mensaje(autor), es_staff=True)
+        self.assertEqual(len(self.eventos), 1)
+        self.assertEqual(self.eventos[0]["autor_categoria"], "POSTULANTE")
+
+    def test_verificado_no_es_administrador(self):
+        clasificacion = authors.clasificar(
+            self._mensaje(self._autor(222, roles=[self._rol(VERIFICADO)])),
+            self.bot, APP, {}
+        )
+        self.assertTrue(clasificacion["es_verificado"])
+        self.assertFalse(clasificacion["es_staff"])
+        self.assertFalse(clasificacion["es_postulante"])
+
+
+class TestPipelineAutor(unittest.TestCase):
+
+    def test_pipeline_descarta_eventos_de_terceros_y_staff(self):
+        eventos = [
+            {"content": "del postulante", "autor_categoria": "POSTULANTE"},
+            {"content": "verificado", "autor_categoria": "VERIFICADO"},
+            {"content": "tercero", "autor_categoria": "TERCERO"},
+            {"content": "staff", "autor_categoria": "POSTULANTE",
+             "author_is_staff": True},
+            {"content": "sin categoria"},
+        ]
+        permitidos = pipeline._eventos_autorizados(eventos)
+        self.assertEqual(len(permitidos), 3)
+        self.assertEqual(pipeline._texto_eventos(eventos).count("tercero"), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

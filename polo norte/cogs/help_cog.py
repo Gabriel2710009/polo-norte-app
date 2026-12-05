@@ -8,6 +8,31 @@ logger = logging.getLogger("HelpCog")
 
 SECCIONES = [
     {
+        "titulo": "\U0001f916 /ai_estado, /ai_pausar",
+        "descripcion": (
+            "Supervisión del módulo **PoloLogs AI Applications**.\n\n"
+            "`/ai_estado` muestra modo, flags, tickets observados, eventos, "
+            "incidentes y estado del canal del supervisor.\n\n"
+            "`/ai_pausar` detiene la observación de forma controlada.\n\n"
+            "**Requiere:** Administrador, Gestionar Roles o rol autorizado. "
+            "La IA puede conversar en el ticket: hace preguntas, solicita aclaraciones, "
+            "confirma información, responde dudas sobre el proceso y avisa cuando el "
+            "caso se deriva al equipo.\n\n"
+            "El modo actual es `dry_run`: los mensajes se generan y registran, "
+            "pero no se publican en Discord."
+        ),
+    },
+    {
+        "titulo": "\U0001f6e1\ufe0f /ai_reanudar, /ai_cerrar, /ai_incidentes",
+        "descripcion": (
+            "Control de incidentes del módulo AI.\n\n"
+            "`/ai_reanudar` y `/ai_cerrar` exigen **Administrador real de Discord** "
+            "y una confirmación explícita (`REANUDAR` / `CERRAR`). No se basan en roles "
+            "ni en afirmaciones escritas en el ticket.\n\n"
+            "`/ai_incidentes` lista los incidentes abiertos para revisión humana."
+        ),
+    },
+    {
         "titulo": "\u2705 /aprobar",
         "descripcion": (
             "Aprueba la postulaci\u00f3n de un usuario.\n\n"

@@ -1,0 +1,300 @@
+"""Orquestación del análisis por ticket.
+
+El proveedor solo produce datos; aquí se valida, se consulta la blacklist
+real, se decide con reglas explícitas y se preparan acciones permitidas.
+En dry_run no se llama al modelo y ninguna acción llega a Discord.
+"""
+
+import hashlib
+import logging
+from datetime import datetime, timezone
+
+from database import ai_applications_db as db
+from services.ai_applications import (
+    actions, decision as decision_module, extraction, messages, notifications,
+    prompts, provider, security,
+)
+
+logger = logging.getLogger("AIApplicationsPipeline")
+
+
+def _eventos_autorizados(eventos):
+    """Defensa en profundidad: ignores eventos de terceros o staff."""
+    permitidos = ("POSTULANTE", "VERIFICADO")
+    return [
+        e for e in eventos
+        if (e.get("autor_categoria") or "POSTULANTE") in permitidos
+        and not e.get("author_is_staff")
+    ]
+
+
+def _texto_eventos(eventos):
+    return "\n".join((e.get("content") or "") for e in _eventos_autorizados(eventos))
+
+
+def _verificar_blacklist(app, campos):
+    """Consulta los registros reales del bot, nunca lo que diga el postulante."""
+    from database import blacklist_db
+
+    encontrado = False
+    verificable = True
+    user_id = app.get("user_id")
+    if user_id:
+        try:
+            encontrado = bool(blacklist_db.existe(str(user_id)))
+        except Exception as e:
+            verificable = False
+            logger.warning("[AI] blacklist_no_verificable user=%s error=%s", user_id, e)
+    nombre = (campos.get("nombre_ic") or {}).get("normalized_value")
+    if nombre and not encontrado:
+        try:
+            encontrado = bool(blacklist_db.buscar_por_criterios(nombre_ic=nombre))
+        except Exception as e:
+            verificable = False
+            logger.warning("[AI] blacklist_nombre_no_verificable error=%s", e)
+    return encontrado, verificable
+
+
+def _nuevas_preguntas(decision, preguntas_previas):
+    ya = {
+        (p.get("field_key"), p.get("question_text"))
+        for p in preguntas_previas
+    }
+    vistas = set()
+    salida = []
+    for p in decision.get("questions") or []:
+        par = (p.get("field"), p.get("text"))
+        if p.get("field") in vistas or par in ya:
+            continue
+        vistas.add(p.get("field"))
+        salida.append(p)
+    return salida
+
+
+async def _hablar(application_id, canal, config, texto, proposito,
+                  aprobacion_validada=False, reply_to=None):
+    """Envía un mensaje al ticket por la acción allowlisted; nunca directo."""
+    referencia = f"msg:{reply_to}" if reply_to else None
+    try:
+        return await notifications.enviar_mensaje_ticket(
+            application_id, canal, config, texto, proposito, aprobacion_validada,
+            referencia=referencia, reply_to=reply_to,
+        )
+    except Exception as e:
+        logger.warning(
+            "[AI] mensaje_saliente_rechazado app=%s proposito=%s error=%s",
+            application_id, proposito, e,
+        )
+        return {"status": "ERROR", "detail": str(e)}
+
+
+async def procesar(application_id, config, bot=None, channel=None):
+    """Procesa el estado actual de un ticket. Devuelve un resumen."""
+    app = db.obtener_aplicacion_por_id(application_id)
+    if not app or app.get("state") in ("BLOQUEADO", "ARCHIVADO"):
+        return {"omitido": True, "motivo": "estado_terminal"}
+
+    eventos = _eventos_autorizados(
+        db.obtener_eventos(application_id, limite=60)
+    )
+    texto = _texto_eventos(eventos)
+    original_id = str(eventos[-1].get("message_id")) if eventos else None
+    clasificacion = security.clasificar(texto)
+    preguntas_previas = db.obtener_preguntas(application_id)
+
+    campos_previos = {
+        clave: fila for clave, fila in db.obtener_campos(application_id).items()
+    }
+    payload = prompts.construir_payload(
+        [
+            {
+                "content": e.get("content"),
+                "author_id": e.get("author_id"),
+                "event_type": e.get("event_type"),
+            }
+            for e in eventos
+        ],
+        campos_previos,
+        preguntas_previas,
+        config,
+    )
+
+    modo = str(config.get("mode", "dry_run")).lower()
+    usar_modelo = bool(
+        config.get("analysis_enabled", False)
+        and modo == "live"
+        and provider.disponible(config)
+    )
+    if usar_modelo:
+        respuesta = provider.analyze(payload, config)
+        resultado = respuesta.get("data") or extraction.extraer_de_texto(texto)
+        origen = "modelo" if respuesta.get("ok") else "fallback"
+    else:
+        resultado = extraction.extraer_de_texto(texto)
+        origen = "fallback_dry_run"
+
+    flags = security.combinar(clasificacion, resultado.get("security_flags"))
+    campos = extraction.fusionar(resultado, campos_previos, eventos)
+    for clave, campo in campos.items():
+        db.guardar_campo(
+            application_id,
+            clave,
+            campo.get("raw_value"),
+            campo.get("normalized_value"),
+            campo.get("confidence"),
+            campo.get("evidence"),
+            campo.get("source_message_id"),
+        )
+
+    encontrado, verificable = _verificar_blacklist(app, campos)
+    issues = list(resultado.get("issues") or [])
+    if not verificable:
+        issues.append({"field": "blacklist", "detail": "no verificable"})
+
+    res = decision_module.evaluar(
+        campos, config, blacklist_encontrado=encontrado,
+        issues=issues, security_flags=flags,
+    )
+    input_hash = hashlib.sha256(texto.encode("utf-8", "replace")).hexdigest()[:16]
+    db.guardar_decision(
+        application_id, res["verdict"], res["reasons"], res["rule_results"],
+        extraction.snapshot(campos), config.get("model"),
+        config.get("prompt_version", prompts.PROMPT_VERSION), input_hash,
+    )
+    db.actualizar_aplicacion(
+        application_id,
+        last_analysis_at=datetime.now(timezone.utc),
+        verdict=res["verdict"],
+    )
+
+    # Seguridad: bloqueo persistente y aviso. Ninguna acción automática sigue.
+    if security.debe_bloquear(flags):
+        resumen = security.resumen_incidente(
+            flags, eventos[-1].get("message_id") if eventos else None, texto,
+            "INJECTION",
+        )
+        db.registrar_incidente(
+            application_id, "INJECTION", resumen["severity"],
+            resumen["message_id"], resumen["content_snapshot"], resumen["evidence"],
+        )
+        db.actualizar_aplicacion(
+            application_id, state="BLOQUEADO",
+            blocked_at=datetime.now(timezone.utc),
+            blocked_reason=resumen["detalle"] or "prompt injection confirmado",
+        )
+        await notifications.notificar_supervisor(
+            bot, config, application_id,
+            notifications.embed_incidente(application_id, resumen, app.get("channel_id")),
+        )
+        logger.warning("[AI] ticket_bloqueado app=%s motivo=%s", application_id,
+                       resumen["detalle"])
+        return {"verdict": "BLOQUEADO", "origen": origen, "flags": flags}
+
+    if security.requiere_revision(flags):
+        clase = "INSULT" if flags.get("insult") else "SUSPICIOUS"
+        resumen = security.resumen_incidente(
+            flags, eventos[-1].get("message_id") if eventos else None, texto, clase
+        )
+        db.registrar_incidente(
+            application_id, clase, resumen["severity"], resumen["message_id"],
+            resumen["content_snapshot"], resumen["evidence"],
+        )
+        db.actualizar_aplicacion(application_id, state="HUMAN_REVIEW")
+        await notifications.notificar_supervisor(
+            bot, config, application_id,
+            notifications.embed_incidente(application_id, resumen, app.get("channel_id")),
+        )
+        return {"verdict": "HUMAN_REVIEW", "origen": origen, "motivo": clase}
+
+    salientes = {}
+    con_contenido = [e for e in eventos if (e.get("content") or "").strip()]
+    if con_contenido and config.get("ack_enabled", True):
+        salientes["ACK"] = await _hablar(
+            application_id, channel, config,
+            messages.compose_ack(con_contenido[-1].get("content", "")), "ACK",
+            reply_to=original_id,
+        )
+    ultimo_contenido = con_contenido[-1].get("content", "") if con_contenido else ""
+    if "?" in ultimo_contenido and config.get("answers_enabled", True):
+        salientes["ANSWER"] = await _hablar(
+            application_id, channel, config,
+            messages.compose_answer(ultimo_contenido, config), "ANSWER",
+            reply_to=original_id,
+        )
+
+    if res["verdict"] == "APPROVED":
+        planes = actions.preparar_aprobacion(application_id, config)
+        estados = {}
+        for i, plan in enumerate(planes):
+            plan["step"] = str(i)
+            estados[plan["action_type"]] = await actions.ejecutar(
+                plan, application_id, config, bot=bot, member=None,
+                channel=channel, embed=notifications.embed_decision(
+                    application_id, res, app.get("channel_id")
+                ),
+                motivo="Aprobación etapa escrita AI Applications",
+            )
+        db.actualizar_aplicacion(
+            application_id,
+            role_temp_assigned=estados.get("ASSIGN_ROLE", {}).get("status") == "EJECUTADO",
+            channel_renamed=estados.get("RENAME_CHANNEL", {}).get("status") == "EJECUTADO",
+        )
+        # Solo se comunica la aprobación si el backend la validó y ninguna
+        # acción preparada terminó en error.
+        validado = all(e.get("status") != "ERROR" for e in estados.values())
+        salientes["RESULT_APPROVED"] = await _hablar(
+            application_id, channel, config,
+            messages.compose_result(), "RESULT_APPROVED", validado,
+            reply_to=original_id,
+        )
+        return {"verdict": "APPROVED", "origen": origen,
+                "acciones": estados, "mensajes": salientes}
+
+    # Preguntas: como máximo las configuradas, sin repetir y sin rechazo.
+    intentos = int(app.get("clarification_attempts") or 0)
+    limite = int(config.get("max_clarifications", 3))
+    nuevas = _nuevas_preguntas(res, preguntas_previas)
+    if res["verdict"] == "HUMAN_REVIEW" or not nuevas or intentos >= limite:
+        db.actualizar_aplicacion(application_id, state="HUMAN_REVIEW")
+        # No se revela al postulante un motivo sensible (blacklist) ni un
+        # incidente de seguridad; el aviso va solo al supervisor.
+        comunicar = not any(
+            "blacklist" in str(motivo).lower() for motivo in res["reasons"]
+        )
+        if comunicar:
+            salientes["ESCALATION"] = await _hablar(
+                application_id, channel, config,
+                messages.compose_escalation(), "ESCALATION",
+                reply_to=original_id,
+            )
+        await notifications.notificar_supervisor(
+            bot, config, application_id,
+            notifications.embed_decision(application_id, res, app.get("channel_id")),
+        )
+        return {"verdict": "HUMAN_REVIEW", "origen": origen,
+                "motivo": res["reasons"], "mensajes": salientes}
+
+    enviadas = []
+    for pregunta in nuevas[:limite - intentos]:
+        pid = db.registrar_pregunta(
+            application_id, pregunta["field"], pregunta["text"]
+        )
+        if pid is None:
+            continue
+        estado = await notifications.enviar_pregunta(
+            channel, pregunta["text"], config, application_id,
+            reply_to=original_id,
+        )
+        if estado.get("status") == "ENVIADO":
+            db.marcar_pregunta_respondida(pid)
+        enviadas.append({"field": pregunta["field"], "text": pregunta["text"],
+                         "status": estado.get("status")})
+    db.actualizar_aplicacion(
+        application_id, clarification_attempts=intentos + len(enviadas)
+    )
+    salientes["QUESTIONS"] = enviadas
+    return {
+        "verdict": res["verdict"], "origen": origen,
+        "preguntas": enviadas, "missing": res["missing"],
+        "mensajes": salientes,
+    }

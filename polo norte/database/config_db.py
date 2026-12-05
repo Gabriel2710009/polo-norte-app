@@ -18,6 +18,7 @@ _TABLE_BIENVENIDA = "config_bienvenida"
 _TABLE_GLOBAL = "config_global"
 _TABLE_NOTIFICADOS = "tickets_notificados"
 _TABLE_DESPEDIR = "config_despedir"
+_TABLE_AI_APPLICATIONS = "config_ai_applications"
 
 
 def _get_conn():
@@ -111,6 +112,19 @@ def init():
             CREATE TABLE IF NOT EXISTS {_TABLE_NOTIFICADOS} (
                 channel_id TEXT PRIMARY KEY
             )
+        """)
+
+        cur.execute(f"""
+            CREATE TABLE IF NOT EXISTS {_TABLE_AI_APPLICATIONS} (
+                id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+                config JSONB NOT NULL DEFAULT '{{}}'::jsonb,
+                updated_at TIMESTAMPTZ DEFAULT NOW(),
+                updated_by TEXT
+            )
+        """)
+        cur.execute(f"""
+            INSERT INTO {_TABLE_AI_APPLICATIONS} (id) VALUES (1)
+            ON CONFLICT (id) DO NOTHING
         """)
 
         conn.commit()
@@ -474,6 +488,55 @@ def guardar_despedir(config: dict, actualizado_por: str = "", via: str = ""):
     except Exception as e:
         conn.rollback()
         logger.error("Error guardando config despedir: %s", e)
+        raise
+    finally:
+        cur.close()
+        _close_conn(conn)
+
+
+# --- config_ai_applications (F1: solo observación) ---
+
+def cargar_ai_applications(datos: dict | None = None) -> dict:
+    """Carga la configuración del módulo AI Applications desde PostgreSQL."""
+    _asegurar_inicializacion()
+    conn = _get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(f"SELECT config FROM {_TABLE_AI_APPLICATIONS} WHERE id = 1")
+        row = cur.fetchone()
+        if row and row[0]:
+            valor = row[0]
+            if isinstance(valor, str):
+                valor = json.loads(valor)
+            return valor
+        if datos is not None:
+            guardar_ai_applications(datos, via="migracion_init")
+            return datos
+        return {}
+    finally:
+        cur.close()
+        _close_conn(conn)
+
+
+def guardar_ai_applications(config: dict, actualizado_por: str = "", via: str = ""):
+    _asegurar_inicializacion()
+    conn = _get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            f"UPDATE {_TABLE_AI_APPLICATIONS} SET "
+            "config = %s::jsonb, updated_at = NOW(), updated_by = %s WHERE id = 1",
+            (json.dumps(config, ensure_ascii=False), actualizado_por or via),
+        )
+        conn.commit()
+        logger.info(
+            "Config AI Applications guardada (via=%s): %s claves",
+            via or actualizado_por, len(config),
+        )
+        return True
+    except Exception as e:
+        conn.rollback()
+        logger.error("Error guardando config AI Applications: %s", e)
         raise
     finally:
         cur.close()

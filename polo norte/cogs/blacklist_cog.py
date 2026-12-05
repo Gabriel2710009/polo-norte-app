@@ -1033,6 +1033,16 @@ async def check_ticket_blacklist(
     if not isinstance(channel, discord.TextChannel):
         logger_scanner.debug("[%s] Canal %s no es TextChannel", origen, channel.id)
         return False
+
+    # Integración F1: el detector existente sigue siendo la única fuente de
+    # verdaderos tickets. Solo avisamos al observador; nunca duplicamos un
+    # listener ni cambiamos el resultado de esta función.
+    try:
+        from services.ai_applications import observer as ai_observer
+        await ai_observer.observe_channel(channel, bot, origen=origen)
+    except Exception as e:
+        logger_scanner.debug("[%s] AI observer no disponible: %s", origen, e)
+
     if channel.id in _tickets_notificados:
         logger_scanner.debug("[%s] Ticket %s ya notificado previamente", origen, channel.id)
         return False
@@ -1226,6 +1236,18 @@ def _setup_ticket_fallback(bot: commands.Bot):
             return
         if message.channel.category_id != POSTULACIONES_CATEGORY_ID:
             return
+
+        # F1: observar el mensaje antes de los filtros de dedup/blacklist para
+        # no perder eventos de canales ya notificados. El observador aplica sus
+        # propios filtros; si falla, el flujo de blacklist continúa igual.
+        try:
+            from services.ai_applications import observer as ai_observer
+            await ai_observer.observe_message(
+                message, bot, es_staff=_es_staff(message.author)
+            )
+        except Exception as e:
+            logger_scanner.debug("[message_fallback] AI observer no disponible: %s", e)
+
         if message.channel.id in _tickets_notificados:
             return
         if _es_staff(message.author):

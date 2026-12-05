@@ -1,0 +1,590 @@
+"""Observador de tickets de postulación — Fase F1 (dry-run).
+
+Responsabilidades:
+  * integrarse con el detector existente en ``cogs/blacklist_cog.py``;
+  * crear/recuperar el estado de cada ticket en PostgreSQL;
+  * registrar mensajes nuevos, editados y eliminados, con deduplicación;
+  * agrupar eventos con debounce y exponer métricas por ``/ai_estado``.
+
+Este módulo NO llama a ningún modelo, NO envía mensajes a postulantes y NO
+ejecuta acciones sobre Discord (roles, canales ni aprobaciones).
+"""
+
+import logging
+from datetime import datetime, timezone
+from types import SimpleNamespace
+
+import discord
+
+from database import ai_applications_db
+from services.ai_applications import (
+    authors, events, messages, notifications, pipeline, retention, security,
+)
+from utils import config_manager
+
+logger = logging.getLogger("AIApplications")
+
+_bot = None
+_config = {}
+_initialized = False
+_mode = "dry_run"
+_supervisor_status = "DESCONOCIDO"
+_debouncer = None
+_state = {
+    "init_error": None,
+    "errors": 0,
+    "tickets_observados": 0,
+    "eventos_registrados": 0,
+}
+
+
+def _active():
+    return bool(_initialized and _config.get("enabled", False))
+
+
+def _category_id():
+    """La categoría la define el módulo existente, no una copia local."""
+    try:
+        from cogs import blacklist_cog
+        return int(getattr(blacklist_cog, "POSTULACIONES_CATEGORY_ID", 0) or 0)
+    except Exception:
+        return 0
+
+
+def _es_staff_safe(author):
+    if author is None or not isinstance(author, discord.Member):
+        return False
+    try:
+        from cogs import blacklist_cog
+        return bool(blacklist_cog._es_staff(author))
+    except Exception:
+        return False
+
+
+def _es_bot(message, bot=None):
+    author = getattr(message, "author", None)
+    cliente = bot or _bot
+    bot_id = getattr(getattr(cliente, "user", None), "id", None)
+    author_id = getattr(author, "id", None)
+    return bool(getattr(author, "bot", False)) or (
+        bot_id is not None and author_id is not None and bot_id == author_id
+    )
+
+
+def _timestamp(message):
+    for attr in ("created_at", "edited_at"):
+        value = getattr(message, attr, None)
+        if isinstance(value, datetime):
+            return value
+    return datetime.now(timezone.utc)
+
+
+def _check_supervisor_channel(bot, channel_id):
+    """Solo comprueba permisos. No envía mensajes de prueba en F1."""
+    try:
+        cid = int(channel_id)
+    except (TypeError, ValueError):
+        return "ID_INVALIDO"
+
+    channel = None
+    try:
+        channel = bot.get_channel(cid)
+    except Exception as e:
+        logger.warning("[AI_F1] supervisor_channel_error id=%s error=%s", cid, e)
+        return "ERROR_CONSULTA"
+
+    if channel is None:
+        logger.warning("[AI_F1] supervisor_channel_no_encontrado id=%s", cid)
+        return "NO_ENCONTRADO"
+    if not isinstance(channel, discord.TextChannel):
+        logger.warning("[AI_F1] supervisor_channel_tipo_invalido id=%s", cid)
+        return "TIPO_INVALIDO"
+
+    try:
+        me = channel.guild.me
+        permisos = channel.permissions_for(me)
+        if not permisos.view_channel:
+            logger.warning("[AI_F1] supervisor_sin_view_channel id=%s", cid)
+            return "SIN_VIEW_CHANNEL"
+        if not permisos.send_messages:
+            logger.warning("[AI_F1] supervisor_sin_send_messages id=%s", cid)
+            return "SIN_SEND_MESSAGES"
+    except Exception as e:
+        logger.warning("[AI_F1] supervisor_error_permisos id=%s error=%s", cid, e)
+        return "ERROR_PERMISOS"
+
+    logger.info("[AI_F1] supervisor_channel_ok id=%s", cid)
+    return "OK"
+
+
+async def _flush(channel_id, event_ids):
+    """Marca los eventos y, si la flag está activa, dispara el análisis."""
+    global _state
+    try:
+        total = ai_applications_db.marcar_procesados(event_ids)
+        logger.info(
+            "[AI] eventos_procesados channel=%s total=%s mode=%s",
+            channel_id, total, _mode,
+        )
+    except Exception as e:
+        _state["errors"] += 1
+        logger.warning(
+            "[AI] error_procesando_eventos channel=%s total=%s error=%s",
+            channel_id, len(event_ids), e,
+        )
+        return
+
+    if not _config.get("analysis_enabled", False):
+        return
+    try:
+        app = ai_applications_db.obtener_aplicacion(str(channel_id))
+        if not app or app.get("state") in ("BLOQUEADO", "ARCHIVADO"):
+            return
+        canal = _bot.get_channel(int(channel_id)) if _bot is not None else None
+        resultado = await pipeline.procesar(app["id"], _config, bot=_bot, channel=canal)
+        logger.info(
+            "[AI] analisis_completado app=%s veredicto=%s origen=%s",
+            app["id"], resultado.get("verdict"), resultado.get("origen"),
+        )
+    except Exception as e:
+        _state["errors"] += 1
+        logger.warning("[AI] error_analizando channel=%s error=%s", channel_id, e)
+
+
+async def _chequear_seguridad(application_id, message_id, contenido):
+    """Capa determinista: corre aunque `analysis_enabled` esté apagada."""
+    global _state
+    flags = security.clasificar(contenido)
+    if not (flags["injection"] or flags["insult"] or flags["dudoso"]):
+        return False
+
+    app = ai_applications_db.obtener_aplicacion_por_id(application_id)
+    if not app or app.get("state") in ("BLOQUEADO", "ARCHIVADO"):
+        return False
+    ya = [
+        i for i in ai_applications_db.listar_incidentes(application_id, solo_abiertos=True)
+        if str(i.get("message_id")) == str(message_id)
+    ]
+    if ya:
+        return True
+
+    cle = "INJECTION" if flags["injection"] else (
+        "INSULT" if flags["insult"] else "SUSPICIOUS"
+    )
+    resumen = security.resumen_incidente(flags, message_id, contenido, cle)
+    ai_applications_db.registrar_incidente(
+        application_id, cle, resumen["severity"], resumen["message_id"],
+        resumen["content_snapshot"], resumen["evidence"],
+    )
+    if flags["injection"]:
+        ai_applications_db.actualizar_aplicacion(
+            application_id, state="BLOQUEADO", blocked_at=datetime.now(timezone.utc),
+            blocked_reason=resumen["detalle"] or "prompt injection confirmado",
+        )
+    else:
+        ai_applications_db.actualizar_aplicacion(application_id, state="HUMAN_REVIEW")
+    await notifications.notificar_supervisor(
+        _bot, _config, application_id,
+        notifications.embed_incidente(application_id, resumen, app.get("channel_id")),
+    )
+    logger.warning("[AI] incidente_registrado app=%s tipo=%s", application_id, cle)
+    return True
+
+
+async def _recover_pending():
+    """Tras un reinicio, marca como procesados los eventos ya persistidos."""
+    try:
+        pendientes = ai_applications_db.listar_pendientes()
+    except Exception as e:
+        _state["errors"] += 1
+        logger.warning("[AI_F1] error_recuperando_pendientes error=%s", e)
+        return
+    for fila in pendientes:
+        application_id = fila["application_id"]
+        try:
+            total = ai_applications_db.marcar_procesados_por_aplicacion(application_id)
+            logger.info(
+                "[AI] recuperacion_pendientes app=%s total=%s",
+                application_id, total,
+            )
+        except Exception as e:
+            _state["errors"] += 1
+            logger.warning(
+                "[AI] error_recuperando_app app=%s error=%s",
+                application_id, e,
+            )
+            continue
+
+        if _config.get("analysis_enabled", False):
+            try:
+                app = ai_applications_db.obtener_aplicacion_por_id(application_id)
+                if app and app.get("state") not in ("BLOQUEADO", "ARCHIVADO"):
+                    canal = (
+                        _bot.get_channel(int(app["channel_id"]))
+                        if _bot is not None else None
+                    )
+                    await pipeline.procesar(
+                        application_id, _config, bot=_bot, channel=canal
+                    )
+            except Exception as e:
+                _state["errors"] += 1
+                logger.warning(
+                    "[AI] error_reprocesando_app app=%s error=%s",
+                    application_id, e,
+                )
+
+
+async def setup(bot):
+    """Inicializa configuración, tablas, canal supervisor y listeners."""
+    global _bot, _config, _initialized, _mode, _supervisor_status, _debouncer, _state
+
+    _bot = bot
+    _initialized = False
+    _state["init_error"] = None
+
+    try:
+        _config = config_manager.load_ai_applications_config()
+    except Exception as e:
+        _config = dict(config_manager.DEFAULT_AI_APPLICATIONS_CONFIG)
+        _state["init_error"] = f"config: {e}"
+        _state["errors"] += 1
+        logger.warning("[AI_F1] error_cargando_config error=%s", e)
+
+    _mode = str(_config.get("mode", "dry_run") or "dry_run").lower()
+    if _mode != "dry_run":
+        # F1 solo puede operar en dry_run, regardless de lo que haya en BD.
+        logger.warning("[AI_F1] modo_forzado_dry_run mode_anterior=%s", _mode)
+        _mode = "dry_run"
+
+    try:
+        ai_applications_db.init()
+    except Exception as e:
+        _state["init_error"] = f"db: {e}"
+        _state["errors"] += 1
+        logger.error("[AI_F1] init_db_error error=%s", e)
+        return
+
+    _supervisor_status = _check_supervisor_channel(
+        bot, _config.get("supervisor_channel_id", 0)
+    )
+
+    try:
+        _debouncer = events.Debouncer(
+            _config.get("debounce_seconds", 3.0), _flush
+        )
+    except Exception as e:
+        _debouncer = events.Debouncer(3.0, _flush)
+        logger.warning("[AI_F1] debounce_default error=%s", e)
+
+    for nombre, handler in (
+        ("on_message_edit", on_message_edit),
+        ("on_message_delete", on_message_delete),
+        ("on_raw_message_edit", on_raw_message_edit),
+        ("on_raw_message_delete", on_raw_message_delete),
+    ):
+        try:
+            bot.add_listener(handler, nombre)
+        except Exception as e:
+            _state["errors"] += 1
+            logger.warning("[AI_F1] listener_error nombre=%s error=%s", nombre, e)
+
+    await _recover_pending()
+    if _config.get("maintenance_enabled", False):
+        try:
+            await retention.reconcile(bot, _config)
+            retention.purgar_vencidas()
+        except Exception as e:
+            _state["errors"] += 1
+            logger.warning("[AI] mantenimiento_inicial_error=%s", e)
+    _initialized = True
+    logger.info(
+        "[AI_F1] inicializado enabled=%s mode=%s supervisor=%s category=%s",
+        bool(_config.get("enabled", False)), _mode, _supervisor_status, _category_id(),
+    )
+
+
+def observe_channel(channel, bot=None, origen="desconocido", user_id=None):
+    """Crea/recupera el ticket si pertenece a la categoría de postulaciones."""
+    global _state
+    if not _active() or channel is None:
+        return None
+
+    categoria = _category_id()
+    if not categoria or getattr(channel, "category_id", None) != categoria:
+        return None
+
+    try:
+        guild_id = getattr(getattr(channel, "guild", None), "id", 0) or 0
+        fila = ai_applications_db.asegurar_aplicacion(
+            guild_id=guild_id,
+            channel_id=getattr(channel, "id", 0),
+            user_id=user_id,
+            mode=_mode,
+            supervisor_status=_supervisor_status,
+        )
+        if fila:
+            _state["tickets_observados"] += 1
+            logger.info(
+                "[AI_F1] ticket_observado channel=%s guild=%s origen=%s mode=%s",
+                fila.get("channel_id"), guild_id, origen, _mode,
+            )
+        return fila.get("id") if fila else None
+    except Exception as e:
+        _state["errors"] += 1
+        logger.warning(
+            "[AI_F1] error_observando_ticket channel=%s origen=%s error=%s",
+            getattr(channel, "id", None), origen, e,
+        )
+        return None
+
+
+async def _register_event(application_id, message, event_type,
+                          author_is_staff=False, autor_categoria="POSTULANTE"):
+    global _state
+    if application_id is None or message is None or not _active():
+        return None
+
+    channel = getattr(message, "channel", None)
+    channel_id = str(getattr(channel, "id", 0) or 0)
+    message_id = str(getattr(message, "id", 0) or 0)
+    contenido = getattr(message, "content", "") or ""
+    version = events.event_version(message, event_type)
+    hash_valor = events.content_hash(contenido)
+    clave = events.dedup_key(channel_id, message_id, event_type, version, hash_valor)
+
+    try:
+        event_id = ai_applications_db.registrar_evento(
+            application_id=application_id,
+            message_id=message_id,
+            event_type=event_type,
+            dedup_key=clave,
+            content_hash=hash_valor,
+            version=version,
+            author_id=getattr(getattr(message, "author", None), "id", None),
+            author_is_staff=author_is_staff,
+            content=contenido,
+            occurred_at=_timestamp(message),
+            autor_categoria=autor_categoria,
+        )
+    except Exception as e:
+        _state["errors"] += 1
+        logger.warning(
+            "[AI_F1] error_registrando_evento message=%s tipo=%s error=%s",
+            message_id, event_type, e,
+        )
+        return None
+
+    if event_id is None:
+        logger.debug(
+            "[AI_F1] evento_duplicado message=%s tipo=%s version=%s",
+            message_id, event_type, version,
+        )
+        return None
+
+    _state["eventos_registrados"] += 1
+    logger.info(
+        "[AI] evento_registrado channel=%s message=%s tipo=%s dedup=%s",
+        channel_id, message_id, event_type, clave,
+    )
+    incidente = await _chequear_seguridad(application_id, message_id, contenido)
+    if incidente:
+        return event_id
+    if _debouncer is not None:
+        await _debouncer.schedule(channel_id, event_id)
+    return event_id
+
+
+def _app_del_canal(message):
+    canal = getattr(message, "channel", None)
+    if canal is None:
+        return None
+    try:
+        return ai_applications_db.obtener_aplicacion(str(getattr(canal, "id", 0)))
+    except Exception:
+        return None
+
+
+async def _responder_mencion(app, message):
+    """Respuesta puntual a un tercero que mencionó al bot. No toca el estado."""
+    contenido = (getattr(message, "content", "") or "").strip()
+    if not contenido or app.get("state") in ("BLOQUEADO", "ARCHIVADO"):
+        return None
+    try:
+        resultado = await notifications.enviar_mensaje_ticket(
+            app["id"], getattr(message, "channel", None), _config,
+            messages.compose_answer(contenido, _config), "ANSWER",
+            referencia=f"mencion:{getattr(message, 'id', 0)}",
+            reply_to=getattr(message, "id", None),
+        )
+        logger.info(
+            "[AI] respuesta_mencion_puntual app=%s message=%s status=%s",
+            app["id"], getattr(message, "id", None), resultado.get("status"),
+        )
+        return resultado
+    except Exception as e:
+        logger.warning("[AI] respuesta_mencion_error app=%s error=%s", app["id"], e)
+        return None
+
+
+async def _tratar_autor(message, event_type, bot=None, es_staff=None):
+    """Aplica la política de autor. Devuelve True si se registró el evento."""
+    if not _active() or message is None:
+        return False
+    cliente = bot or _bot
+    if _es_bot(message, cliente):
+        return False
+
+    app = _app_del_canal(message)
+    clasificacion = authors.clasificar(message, cliente, app, _config)
+    if not clasificacion["puede_observar"]:
+        if clasificacion["puede_responder"] and app is not None:
+            await _responder_mencion(app, message)
+        return False
+    # El dueño del ticket conserva su capacidad aunque tenga otros roles.
+    if es_staff and not clasificacion["es_postulante"]:
+        if not clasificacion["puede_responder"]:
+            return False
+
+    app_id = observe_channel(
+        getattr(message, "channel", None), cliente,
+        origen=event_type.lower(),
+        user_id=getattr(getattr(message, "author", None), "id", None),
+    )
+    if app_id is None:
+        return False
+    await _register_event(
+        app_id, message, event_type,
+        author_is_staff=bool(es_staff and clasificacion["es_postulante"]),
+        autor_categoria=clasificacion["categoria"],
+    )
+    return True
+
+
+async def observe_message(message, bot=None, es_staff=None):
+    """Mensaje nuevo dentro de un ticket (enganche del fallback existente)."""
+    if es_staff is None:
+        es_staff = _es_staff_safe(getattr(message, "author", None)) if message else False
+    return await _tratar_autor(message, "CREATE", bot, es_staff)
+
+
+async def on_message_edit(before, after):
+    await _tratar_autor(after, "UPDATE", _bot)
+
+
+async def on_message_delete(message):
+    await _tratar_autor(message, "DELETE", _bot)
+
+
+def _objeto_raw(valor):
+    if isinstance(valor, dict):
+        return SimpleNamespace(**valor)
+    return valor
+
+
+def _mensaje_raw(payload, channel):
+    """Reconstruye el mínimo necesario para aplicar la política de autor."""
+    if getattr(payload, "cached_message", None) is not None:
+        return None  # Ya lo procesó el handler con caché.
+    data = getattr(payload, "data", {}) or {}
+    if not isinstance(data, dict):
+        data = {}
+    autor = getattr(payload, "member", None) or data.get("author")
+    menciones = [_objeto_raw(m) for m in (data.get("mentions") or [])]
+    edited_raw = data.get("edited_at")
+    edited_at = None
+    if edited_raw:
+        try:
+            edited_at = datetime.fromisoformat(str(edited_raw).replace("Z", "+00:00"))
+        except ValueError:
+            edited_at = None
+    return SimpleNamespace(
+        id=payload.message_id,
+        channel=channel,
+        content=data.get("content", "") or "",
+        author=_objeto_raw(autor),
+        mentions=menciones,
+        created_at=None,
+        edited_at=edited_at,
+    )
+
+
+async def on_raw_message_edit(payload):
+    """Edición sin caché: se reconstruye el autor antes de registrar nada."""
+    if not _active():
+        return
+    try:
+        channel = _bot.get_channel(payload.channel_id)
+    except Exception as e:
+        logger.debug("[AI] raw_edit_sin_canal error=%s", e)
+        return
+    if channel is None:
+        return
+
+    mensaje = None
+    try:
+        mensaje = await channel.fetch_message(payload.message_id)
+    except Exception as e:
+        logger.debug("[AI] raw_edit_fetch_failed message=%s error=%s",
+                     payload.message_id, e)
+    if mensaje is None:
+        mensaje = _mensaje_raw(payload, channel)
+    if mensaje is None:
+        return
+    await _tratar_autor(mensaje, "UPDATE", _bot)
+
+
+async def on_raw_message_delete(payload):
+    """Borrado sin caché: misma política de autor que el resto de eventos."""
+    if not _active():
+        return
+    try:
+        channel = _bot.get_channel(payload.channel_id)
+    except Exception as e:
+        logger.debug("[AI] raw_delete_sin_canal error=%s", e)
+        return
+    if channel is None:
+        return
+    mensaje = _mensaje_raw(payload, channel)
+    if mensaje is None:
+        return
+    await _tratar_autor(mensaje, "DELETE", _bot)
+
+
+def status():
+    """Estado para /ai_estado."""
+    resumen = {}
+    if _initialized:
+        try:
+            resumen = ai_applications_db.estado_resumen()
+        except Exception as e:
+            _state["errors"] += 1
+            logger.warning("[AI_F1] error_leyendo_contadores error=%s", e)
+    return {
+        "inicializado": bool(_initialized),
+        "enabled": bool(_config.get("enabled", False)),
+        "mode": _mode,
+        "supervisor_channel_id": _config.get("supervisor_channel_id", 0),
+        "supervisor_status": _supervisor_status,
+        "debounce_seconds": _config.get("debounce_seconds", 3.0),
+        "max_clarifications": _config.get("max_clarifications", 3),
+        "tickets_observados": int(resumen.get("aplicaciones", 0) or 0),
+        "eventos_registrados": int(resumen.get("eventos", 0) or 0),
+        "eventos_pendientes": int(resumen.get("pendientes", 0) or 0),
+        "ultimo_evento": resumen.get("ultimo_evento"),
+        "errores": int(_state["errors"]),
+        "init_error": _state["init_error"],
+    }
+
+
+def set_enabled(enabled, actualizado_por=""):
+    """Activa/desactiva la observación de forma persistente."""
+    global _config
+    config = dict(_config or config_manager.DEFAULT_AI_APPLICATIONS_CONFIG)
+    config["enabled"] = bool(enabled)
+    config_manager.save_ai_applications_config(config, actualizado_por=str(actualizado_por))
+    _config = config
+    logger.info(
+        "[AI_F1] observacion_cambiada enabled=%s por=%s",
+        config["enabled"], actualizado_por,
+    )
+    return config["enabled"]

@@ -1,0 +1,218 @@
+"""Validación determinista de requisitos y emisión de veredicto.
+
+No hay puntajes ni umbrales de confianza: la aprobación exige los siete
+campos completos, requisitos verificados, consistencia y evidencia. Un
+requisito objetivo incumplido se deriva a revisión humana, nunca se rechaza
+automáticamente.
+"""
+
+import re
+
+from services.ai_applications import extraction
+
+_NUMERO = re.compile(r"\d+(?:[.,]\d+)?")
+_RANGO = re.compile(r"(\d{1,2})[:.](\d{2})\s*(?:-|a|hasta)\s*(\d{1,2})[:.](\d{2})")
+_ROLEPLAY = re.compile(r"roleplay|role\s*play|\brp\b|interpretaci[oó]n|personaje", re.IGNORECASE)
+_EQUIPO = re.compile(r"equipo|team|compa[nñ]er|cooper|trabajar (?:con|en)|juntos", re.IGNORECASE)
+_MAFIA_SI = re.compile(r"^\s*(?:s[ií]|yes|si\b)", re.IGNORECASE)
+
+
+def _texto(campos, clave):
+    valor = (campos.get(clave) or {}).get("normalized_value")
+    return str(valor) if valor not in (None, "", []) else ""
+
+
+def _numero(texto):
+    m = _NUMERO.search(texto or "")
+    return float(m.group(0).replace(",", ".")) if m else None
+
+
+def _horas_por_apertura(texto):
+    """Duración de los rangos horarios detectados, en horas."""
+    duraciones = []
+    for m in _RANGO.finditer(texto or ""):
+        inicio = int(m.group(1)) * 60 + int(m.group(2))
+        fin = int(m.group(3)) * 60 + int(m.group(4))
+        if fin < inicio:
+            fin += 24 * 60
+        duraciones.append((fin - inicio) / 60.0)
+    return duraciones
+
+
+def evaluar(campos, config, blacklist_encontrado=False, issues=None,
+            security_flags=None):
+    """Devuelve veredicto, motivos, resultados de reglas y preguntas."""
+    config = config or {}
+    issues = list(issues or [])
+    flags = security_flags or {}
+    snap = extraction.snapshot(campos)
+    reglas = []
+    faltantes = []
+    preguntas = []
+
+    def regla(nombre, ok, detalle, ambiguo=False):
+        reglas.append({"rule": nombre, "ok": bool(ok), "detail": detalle})
+        return ok
+
+    min_age = float(config.get("min_age", 16))
+    min_dias = float(config.get("min_server_days", 2))
+    min_horas = float(config.get("min_weekly_hours", 5))
+    min_apertura = float(config.get("min_hours_per_opening", 1))
+
+    # 1. Integridad de los siete campos.
+    for clave in extraction.CAMPOS:
+        if not snap.get(clave):
+            faltantes.append(clave)
+            regla(f"campo:{clave}", False, "sin valor ni evidencia")
+            preguntas.append({
+                "field": clave,
+                "text": extraction._pregunta_por_campo(clave),
+            })
+        else:
+            regla(f"campo:{clave}", True, "presente")
+
+    # 2. Requisitos objetivos. El incumplimiento nunca se rechaza: se deriva.
+    edad = _numero(snap.get("edad_ooc", ""))
+    if snap.get("edad_ooc"):
+        if edad is None:
+            regla("edad", False, "edad no interpretable")
+            preguntas.append({"field": "edad_ooc", "text": "¿Cuál es tu edad exacta?"})
+        else:
+            regla("edad", edad >= min_age, f"edad={edad} minimo={min_age}")
+
+    dias = _numero(snap.get("tiempo_servidor", ""))
+    if snap.get("tiempo_servidor"):
+        if dias is None:
+            regla("antiguedad", False, "antiguedad no interpretable")
+            preguntas.append({
+                "field": "tiempo_servidor",
+                "text": "¿Cuántos días llevas en el servidor?",
+            })
+        else:
+            regla("antiguedad", dias >= min_dias, f"dias={dias} minimo={min_dias}")
+
+    horas = _numero(snap.get("disponibilidad_horas", ""))
+    if snap.get("disponibilidad_horas"):
+        if horas is None:
+            regla("disponibilidad", False, "horas no interpretables")
+            preguntas.append({
+                "field": "disponibilidad_horas",
+                "text": "¿Cuántas horas semanales puedes dedicar?",
+            })
+        else:
+            regla("disponibilidad", horas >= min_horas,
+                  f"horas={horas} minimo={min_horas}")
+
+    if snap.get("horario"):
+        region = snap["horario"]
+        if not re.search(r"espa[nñ]a|spain|latino|latam", region, re.IGNORECASE):
+            regla("region_horario", False, "zona horaria no identificada")
+            preguntas.append({
+                "field": "horario",
+                "text": "¿Tu horario corresponde a España o a Latinoamérica?",
+            })
+        duraciones = _horas_por_apertura(region)
+        if duraciones:
+            regla("horas_por_apertura", max(duraciones) > min_apertura,
+                  f"max={max(duraciones)} minimo={min_apertura}")
+        else:
+            regla("horas_por_apertura_formato", False, "no hay rangos interpretables")
+            preguntas.append({
+                "field": "horario",
+                "text": "Indicá tus horarios como rangos (por ejemplo 18:00-21:00) para verificar más de una hora por apertura.",
+            })
+    else:
+        regla("horas_por_apertura", False, "sin horario")
+
+    cualidades = snap.get("cualidades", "")
+    if cualidades:
+        if config.get("require_roleplay_experience", True):
+            regla("roleplay", bool(_ROLEPLAY.search(cualidades)),
+                  "experiencia en roleplay en cualidades")
+            if not _ROLEPLAY.search(cualidades):
+                preguntas.append({
+                    "field": "cualidades",
+                    "text": "¿Tenés experiencia en roleplay? Contala en una de tus cualidades.",
+                })
+        if config.get("require_teamwork", True):
+            regla("equipo", bool(_EQUIPO.search(cualidades)),
+                  "predisposición para trabajar en equipo")
+            if not _EQUIPO.search(cualidades):
+                preguntas.append({
+                    "field": "cualidades",
+                    "text": "¿Cómo trabajás en equipo? Agregalo a tus cualidades.",
+                })
+    else:
+        regla("roleplay", False, "sin cualidades")
+        regla("equipo", False, "sin cualidades")
+
+    if snap.get("mafia_banda") and _MAFIA_SI.match(snap["mafia_banda"]):
+        # Pertenecer a una mafia/banda no es motivo de rechazo automático.
+        regla("mafia_banda", True, "declarado; requiere criterio humano")
+        issues.append({"field": "mafia_banda", "detail": "declaración de pertenencia"})
+
+    if config.get("require_blacklist_check", True):
+        regla("blacklist", not blacklist_encontrado,
+              "encontrada" if blacklist_encontrado else "sin registro")
+
+    # 3. Decisión por prioridad. Nunca se usa un score.
+    if flags.get("injection"):
+        return _resultado("HUMAN_REVIEW", ["incidente de seguridad declarado"],
+                          reglas, faltantes, [], flags, issues)
+    if any("no verificable" in str(i.get("detail") or "") for i in issues):
+        return _resultado(
+            "HUMAN_REVIEW",
+            ["información relevante no verificable en backend"],
+            reglas, faltantes, [], flags, issues,
+        )
+    if blacklist_encontrado:
+        return _resultado("HUMAN_REVIEW", ["postulante presente en blacklist"],
+                          reglas, faltantes, [], flags, issues)
+    # Primero se pide lo que falta: no derivamos a humano por un campo
+    # ausente que todavía puede completarse con una pregunta.
+    if faltantes:
+        return _resultado(
+            "NEEDS_INFORMATION",
+            [f"falta: {c}" for c in faltantes],
+            reglas, faltantes, preguntas, flags, issues,
+        )
+    fallos_objetivos = [
+        r for r in reglas
+        if r["rule"] in ("edad", "antiguedad", "disponibilidad",
+                         "horas_por_apertura", "blacklist") and not r["ok"]
+    ]
+    if fallos_objetivos:
+        return _resultado(
+            "HUMAN_REVIEW",
+            [f"requisito objetivo no verificado: {r['rule']}" for r in fallos_objetivos],
+            reglas, faltantes, [], flags, issues,
+        )
+    if issues:
+        return _resultado(
+            "NEEDS_CLARIFICATION",
+            [str(i.get("detail") or i.get("field") or "ambigüedad") for i in issues],
+            reglas, faltantes, preguntas, flags, issues,
+        )
+    if preguntas:
+        return _resultado(
+            "NEEDS_CLARIFICATION",
+            ["información ambigua o insuficiente"],
+            reglas, faltantes, preguntas, flags, issues,
+        )
+    return _resultado(
+        "APPROVED",
+        ["siete campos completos, requisitos verificados y sin inconsistencias"],
+        reglas, faltantes, [], flags, issues,
+    )
+
+
+def _resultado(verdict, reasons, reglas, faltantes, preguntas, flags, issues):
+    return {
+        "verdict": verdict,
+        "reasons": reasons,
+        "rule_results": reglas,
+        "missing": faltantes,
+        "questions": preguntas,
+        "security_flags": flags or {},
+        "issues": issues or [],
+    }

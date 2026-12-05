@@ -22,6 +22,7 @@ from cogs import help_cog
 from cogs import entrevistas_cog
 from cogs import config_despedir_cog
 from cogs import despedir_cog
+from cogs import ai_applications_cog
 from utils import error_handler
 
 load_dotenv()
@@ -103,6 +104,16 @@ async def on_ready():
     await entrevistas_cog.setup(bot)
     await config_despedir_cog.setup(bot)
     await despedir_cog.setup(bot)
+
+    # F1: solo observación de tickets. Si falla, el bot sigue funcionando.
+    try:
+        await ai_applications_cog.setup(bot)
+    except Exception as e:
+        logger.warning("Error inicializando AI Applications F1: %s", e)
+        await log_actions.log_warning(
+            "⚠️ AI Applications F1 no inicializado",
+            f"No se pudo iniciar la observación:\n`{e}`",
+        )
 
     try:
         ITEMS_ACTIVO = db.get_toggle("items")

@@ -696,6 +696,18 @@ async def finalizar_entrevista(session: InterviewSession):
 
     _limpiar_sesion_persistida(session)
 
+    # Integración opcional con AI Applications: solo si el módulo fue
+    # inicializado. No altera la aceptación final ni /aprobar.
+    try:
+        from services.ai_applications import lifecycle as ai_lifecycle
+        from services.ai_applications import observer as ai_observer
+        if getattr(ai_observer, "_initialized", False):
+            await ai_lifecycle.al_finalizar_entrevista(
+                session, resultado, ai_observer._config, bot=bot
+            )
+    except Exception as e:
+        logger.debug("[AI] hook al_finalizar_entrevista omitido: %s", e)
+
     logger.info(
         "[ENTREVISTA] Sesión finalizada: user=%s staff=%s resultado=%s errores=%s "
         "intento=%s session=%s",
@@ -1270,6 +1282,15 @@ class RecuperarSesionView(View):
                 )
             _limpiar_sesion_persistida(self.session)
             active_interviews.pop(self.session.user_id, None)
+            try:
+                from services.ai_applications import lifecycle as ai_lifecycle
+                from services.ai_applications import observer as ai_observer
+                if getattr(ai_observer, "_initialized", False):
+                    await ai_lifecycle.al_cancelar_entrevista(
+                        self.session, ai_observer._config, bot=interaction.client
+                    )
+            except Exception as e:
+                logger.debug("[AI] hook al_cancelar_entrevista omitido: %s", e)
             await interaction.response.edit_message(
                 content=(
                     f"\u274c Entrevista de {self.usuario.mention} descartada.\n"

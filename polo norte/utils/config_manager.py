@@ -131,6 +131,66 @@ DEFAULT_DESPEDIR_CONFIG = {
 }
 
 
+# ── Configuración de AI Applications (F1: solo observación) ────────────────
+# No se incorporan AI_SCORE_THRESHOLD ni AI_CONFIDENCE_LEVELS: pertenecían
+# a un módulo antiguo eliminado y no forman parte de este sistema.
+
+DEFAULT_AI_APPLICATIONS_CONFIG = {
+    "enabled": False,
+    "mode": "dry_run",
+    "role_temporal_id": 1352785931131813930,
+    "verified_role_id": 1306131425304514611,
+    "supervisor_channel_id": 1414583118198870026,
+    "approved_channel_name": "espera-entrevista",
+    "max_clarifications": 3,
+    "debounce_seconds": 3.0,
+    # Feature flags: ambas quedan desactivadas. mode=dry_run impide además
+    # cualquier llamada al modelo y cualquier acción real sobre Discord.
+    "analysis_enabled": False,
+    "actions_enabled": False,
+    # Proveedor y modelo acordados. La API key se lee de NVIDIA_API_KEY,
+    # nunca se guarda en esta configuración.
+    "provider": "nvidia",
+    "model": "nemotron-3.5-lightning-30b-a3b",
+    "nvidia_endpoint": "https://integrate.api.nvidia.com/v1",
+    "prompt_version": "ai-apps-v1",
+    "request_timeout_seconds": 20,
+    "max_retries": 2,
+    "max_input_chars": 6000,
+    "max_outbound_chars": 1200,
+    "ack_enabled": True,
+    "answers_enabled": True,
+    "max_output_tokens": 700,
+    "daily_call_budget": 200,
+    # Requisitos objetivos del servidor (sin umbrales de puntaje).
+    "min_age": 16,
+    "min_server_days": 2,
+    "min_weekly_hours": 5,
+    "min_hours_per_opening": 1,
+    "require_roleplay_experience": True,
+    "require_teamwork": True,
+    "require_blacklist_check": True,
+    "retention_days": 7,
+    "reconcile_interval_minutes": 60,
+    "maintenance_enabled": False,
+}
+
+
+def load_ai_applications_config() -> dict:
+    """Carga la config de AI Applications completando claves ausentes."""
+    config = dict(DEFAULT_AI_APPLICATIONS_CONFIG)
+    guardada = config_db.cargar_ai_applications(datos=config)
+    if guardada:
+        config.update(guardada)
+    # F1 nunca puede salir de dry_run.
+    config["mode"] = "dry_run"
+    return config
+
+
+def save_ai_applications_config(config: dict, actualizado_por: str = ""):
+    return config_db.guardar_ai_applications(config, actualizado_por=actualizado_por)
+
+
 def load_despedir_config() -> dict:
     """Carga la config de /despedir y /expulsar.
 
