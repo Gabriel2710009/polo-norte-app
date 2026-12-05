@@ -18,7 +18,8 @@ import discord
 
 from database import ai_applications_db
 from services.ai_applications import (
-    authors, events, messages, notifications, pipeline, retention, security,
+    authors, conversation, events, messages, notifications, pipeline, retention,
+    security,
 )
 from utils import config_manager
 
@@ -604,15 +605,55 @@ async def reanudar_ticket(app, autor_id, message, canal=None, confirmado=True,
         return False
 
 
+def _contexto_ticket(app):
+    """Contexto operativo del ticket para staff, sin datos internos."""
+    contexto = {
+        "estado": app.get("state") or "OBSERVANDO",
+        "veredicto": app.get("verdict") or "sin definir",
+        "campos": {},
+        "preguntas": [],
+    }
+    try:
+        campos = ai_applications_db.obtener_campos(app["id"])
+        preguntas = ai_applications_db.obtener_preguntas(app["id"])
+    except Exception as e:
+        logger.debug("[AI] no_se_pudo_leer_contexto app=%s error=%s", app["id"], e)
+        contexto["resumen"] = "No pude leer los datos del ticket en este momento."
+        return contexto
+    contexto["campos"] = {
+        clave: (fila or {}).get("normalized_value")
+        for clave, fila in (campos or {}).items()
+    }
+    contexto["preguntas"] = [
+        p.get("question_text") for p in (preguntas or [])
+        if not p.get("answered_at")
+    ]
+    return contexto
+
+
 async def _responder_mencion(app, message):
     """Respuesta puntual a un tercero que mencionó al bot. No toca el estado."""
     contenido = (getattr(message, "content", "") or "").strip()
     if not contenido or app.get("state") in ("BLOQUEADO", "ARCHIVADO"):
         return None
+    autor = getattr(message, "author", None)
+    staff = authors.es_staff(autor) if autor is not None else False
+    nombre = (
+        getattr(autor, "display_name", None) or getattr(autor, "name", None)
+        if autor is not None else None
+    )
     try:
+        texto = conversation.fallback_reply(
+            contenido, _config,
+            interlocutor={
+                "nombre": nombre,
+                "categoria": "STAFF" if staff else "TERCERO",
+            },
+            contexto=_contexto_ticket(app),
+        ) or messages.compose_answer(contenido, _config)
         resultado = await notifications.enviar_mensaje_ticket(
             app["id"], getattr(message, "channel", None), _config,
-            messages.compose_answer(contenido, _config), "ANSWER",
+            texto, "ANSWER",
             referencia=f"mencion:{getattr(message, 'id', 0)}",
             reply_to=getattr(message, "id", None), bot=_bot,
         )

@@ -66,6 +66,10 @@ class Base(unittest.TestCase):
                          return_value=1),
             patch.object(observer.notifications, "notificar_logs",
                          self.notificar_logs),
+            patch.object(observer.ai_applications_db, "obtener_campos",
+                         return_value={}),
+            patch.object(observer.ai_applications_db, "obtener_preguntas",
+                         return_value=[]),
         ]
         for p in self.parches:
             p.start()
@@ -85,6 +89,7 @@ class Base(unittest.TestCase):
         autor = Mock(spec=discord.Member)
         autor.id = uid
         autor.bot = bot
+        autor.display_name = f"user{uid}"
         autor.roles = roles or []
         autor.guild_permissions = Mock()
         autor.guild_permissions.administrator = admin
@@ -270,6 +275,23 @@ class TestActivacionYDerivacion(Base):
                         new_callable=AsyncMock) as reanudar:
             self._procesar(mensaje, es_staff=True)
         reanudar.assert_awaited_once()
+        self.assertEqual(self.eventos, [])
+
+    def test_staff_recibe_contexto_del_ticket_al_mencionar(self):
+        mensaje = self._mensaje(
+            self._autor(444, manage_roles=True), mencion=True,
+            contenido="¿cómo viene este ticket?",
+        )
+        with patch.object(observer.ai_applications_db, "obtener_campos",
+                          return_value={"edad_ooc": {"normalized_value": "20"}}), \
+             patch.object(observer.ai_applications_db, "obtener_preguntas",
+                          return_value=[{"question_text": "¿Tu horario?",
+                                         "answered_at": None}]):
+            self._procesar(mensaje, es_staff=True)
+        texto = self.respuestas[0]["texto"]
+        self.assertIn("Resumen del ticket", texto)
+        self.assertIn("edad_ooc", texto)
+        self.assertIn("¿Tu horario?", texto)
         self.assertEqual(self.eventos, [])
 
     def test_toma_de_control_sin_activacion_se_ignora(self):

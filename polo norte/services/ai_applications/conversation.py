@@ -123,6 +123,11 @@ def resumen_contexto(contexto):
     estado = contexto.get("estado")
     if estado:
         partes.append(f"Estado: {estado}.")
+    veredicto = contexto.get("veredicto")
+    if veredicto:
+        partes.append(f"Veredicto: {veredicto}.")
+    if contexto.get("resumen"):
+        partes.append(str(contexto["resumen"]))
     campos = contexto.get("campos") or {}
     detectados = [c for c, v in campos.items() if v]
     if detectados:
@@ -138,21 +143,32 @@ def resumen_contexto(contexto):
 def fallback_reply(texto, config=None, interlocutor=None, contexto=None):
     """Respuesta determinista cuando no hay proveedor o no hace falta modelo."""
     config = config or {}
+    interlocutor = interlocutor or {}
     nombre = _nombre(interlocutor)
     saludo_nombre = f", {nombre}" if nombre else ""
+    es_staff = interlocutor.get("categoria") in ("STAFF", "ADMIN")
+
     if es_solicitud_plantilla(texto):
         return f"Claro{saludo_nombre}, esta es la plantilla:\n" + PLANTILLA
     if _CONTEXTO.search(texto or ""):
         return (
-            f"Esto es lo que tengo hasta ahora{saludo_nombre}: "
+            f"Resumen del ticket{saludo_nombre}: "
             + resumen_contexto(contexto)
-            + " Si querés, seguimos completando lo que falte."
+            + " Si necesitás algo más del ticket, decime."
         )
     if es_saludo(texto):
+        if es_staff and contexto:
+            return f"¡Hola{saludo_nombre}! " + resumen_contexto(contexto)
         return (
             f"¡Hola{saludo_nombre}! Soy PoloLogs, encargado de tu postulación. "
             "¿Me pasás los datos de la plantilla para seguir? "
             "Si la necesitás, decime \"plantilla\" y te la paso."
+        )
+    if es_staff and contexto:
+        return (
+            f"Resumen del ticket{saludo_nombre}: "
+            + resumen_contexto(contexto)
+            + " Si necesitás algo más del ticket, decime."
         )
     if _REQUISITOS.search(texto or ""):
         return (

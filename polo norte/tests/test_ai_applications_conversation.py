@@ -95,6 +95,27 @@ class TestFallback(unittest.TestCase):
         self.assertIn("¿Cuál es tu horario?", texto)
         self.assertNotIn("nombre_ic", texto)
 
+    def test_staff_recibe_resumen_aunque_no_pida_contexto(self):
+        texto = conversation.fallback_reply(
+            "¿cómo viene esto?", CONFIG,
+            interlocutor={"nombre": "Cloe", "categoria": "STAFF"},
+            contexto={"estado": "OBSERVANDO", "campos": {"edad_ooc": "20"}},
+        )
+        self.assertIn("Cloe", texto)
+        self.assertIn("Resumen del ticket", texto)
+        self.assertIn("edad_ooc", texto)
+        self.assertNotIn("plantilla para seguir", texto)
+
+    def test_staff_saluda_con_contexto_breve(self):
+        texto = conversation.fallback_reply(
+            "hola", CONFIG,
+            interlocutor={"nombre": "Cloe", "categoria": "STAFF"},
+            contexto={"estado": "HUMAN_REVIEW"},
+        )
+        self.assertIn("Hola, Cloe", texto)
+        self.assertIn("HUMAN_REVIEW", texto)
+        self.assertNotIn("Soy PoloLogs", texto)
+
     def test_contexto_sin_datos(self):
         texto = conversation.fallback_reply(
             "contexto", CONFIG, contexto={}
