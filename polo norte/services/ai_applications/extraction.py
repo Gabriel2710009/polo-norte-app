@@ -32,9 +32,25 @@ _PATRONES = {
 }
 
 _PATRON_CUALIDADES = re.compile(
-    r"(?:cualidades?|por qu[eé]|razones?|qualities)\s*:?(.{0,600})",
-    re.IGNORECASE | re.DOTALL,
+    r"(?:cualidades?|por qu[eé]|razones?|qualities)\s*:?\s*([^\n]{0,600})",
+    re.IGNORECASE,
 )
+
+
+def _parece_respuesta_libre(texto):
+    """Acepta una respuesta desarrollada aunque no use etiquetas.
+
+    No exige la palabra "cualidades": si el postulante contesta con una
+    explicación seria, se toma. Se descartan preguntas, plantillas y textos
+    sin sustancia ("asdf", "ok", "no sé").
+    """
+    texto = (texto or "").strip()
+    if len(texto) < 40 or texto.endswith("?"):
+        return False
+    if "\u2192" in texto:
+        return False
+    palabras = re.findall(r"[A-Za-z\u00c1\u00c9\u00cd\u00d3\u00da\u00e1\u00e9\u00ed\u00f3\u00fa\u00d1\u00f1]{3,}", texto)
+    return len(palabras) >= 5
 _PATRON_MAFIA = re.compile(
     r"(?:mafia|banda|gang|organizaci[oó]n)\s*:?\s*([^\n]{0,80})",
     re.IGNORECASE,
@@ -122,6 +138,12 @@ def extraer_de_texto(texto):
                 "value": texto_cualidades[:500],
                 "evidence": m.group(0)[:400],
             }
+    elif _parece_respuesta_libre(texto):
+        # Sin etiqueta: una respuesta desarrollada cuenta como cualidades.
+        campos["cualidades"] = {
+            "value": texto.strip()[:500],
+            "evidence": texto.strip()[:400],
+        }
 
     m = _PATRON_MAFIA.search(texto)
     if m:
@@ -147,6 +169,10 @@ def extraer_de_texto(texto):
                 "value": m_region.group(1).upper(),
                 "evidence": m_region.group(0),
             }
+
+    # Schema estable: los siete campos siempre presentes, aunque sean null.
+    for clave in CAMPOS:
+        campos.setdefault(clave, {"value": None, "evidence": None})
 
     issues = []
     questions = []

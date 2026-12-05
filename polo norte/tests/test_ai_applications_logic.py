@@ -108,6 +108,56 @@ class TestExtraccionPlantillaReal(unittest.TestCase):
         self.assertTrue(antiguedad and antiguedad[0]["ok"])
 
 
+RESPUESTA_LIBRE_ROL = (
+    "Sí, tengo experiencia en roleplay. He participado en distintos servidores "
+    "de RP, principalmente en situaciones de rol cotidiano, interpretación de "
+    "personajes y escenarios de interacción con otros usuarios. Me considero "
+    "una persona que sabe adaptarse a diferentes situaciones, respetar las "
+    "normas de rol y mantener una buena interpretación. Como cualidad, "
+    "destacaría mi responsabilidad y capacidad para resolver situaciones de "
+    "manera coherente."
+)
+
+
+class TestCualidadesLibres(unittest.TestCase):
+
+    def test_respuesta_libre_larga_se_toma_como_cualidades(self):
+        campos = extraction.extraer_de_texto(RESPUESTA_LIBRE_ROL)["fields"]
+        self.assertIn("roleplay", campos["cualidades"]["value"].lower())
+
+    def test_texto_sin_sustancia_no_se_toma(self):
+        for texto in ("asdf", "ok", "no sé", "jaja"):
+            with self.subTest(texto=texto):
+                self.assertIsNone(
+                    extraction.extraer_de_texto(texto)["fields"]["cualidades"]["value"]
+                )
+
+    def test_pregunta_no_se_toma_como_cualidades(self):
+        self.assertIsNone(
+            extraction.extraer_de_texto(
+                "¿Cuáles son los requisitos para entrar al servidor?"
+            )["fields"]["cualidades"]["value"]
+        )
+
+    def test_plantilla_no_traga_campos_siguientes(self):
+        campos = extraction.extraer_de_texto(PLANTILLA_REAL)["fields"]
+        self.assertNotIn("Nombre IC", campos["cualidades"]["value"])
+        self.assertEqual(campos["nombre_ic"]["value"].strip(), "Gabriel Lozano")
+
+    def test_amable_social_companero_pasa_roleplay_y_equipo(self):
+        campos = extraction.fusionar(extraction.extraer_de_texto(
+            "→ Tres cualidades del por qué deberíamos elegirte: amable, social y compañero"
+        ))
+        config = {
+            "min_age": 16, "min_server_days": 2, "min_weekly_hours": 5,
+            "min_hours_per_opening": 1, "require_roleplay_experience": True,
+            "require_teamwork": True, "require_blacklist_check": True,
+        }
+        reglas = {r["rule"]: r["ok"] for r in decision.evaluar(campos, config)["rule_results"]}
+        self.assertTrue(reglas["equipo"])
+        self.assertFalse(reglas["roleplay"])
+
+
 class TestDecision(unittest.TestCase):
 
     def setUp(self):

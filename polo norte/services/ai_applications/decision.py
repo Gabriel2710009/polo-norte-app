@@ -13,7 +13,11 @@ from services.ai_applications import extraction
 _NUMERO = re.compile(r"\d+(?:[.,]\d+)?")
 _RANGO = re.compile(r"(\d{1,2})[:.](\d{2})\s*(?:-|a|hasta)\s*(\d{1,2})[:.](\d{2})")
 _ROLEPLAY = re.compile(r"roleplay|role\s*play|\brp\b|interpretaci[oó]n|personaje", re.IGNORECASE)
-_EQUIPO = re.compile(r"equipo|team|compa[nñ]er|cooper|trabajar (?:con|en)|juntos", re.IGNORECASE)
+_EQUIPO = re.compile(
+    r"equipo|team|compa[nñ]er|cooper|trabajar (?:con|en)|juntos|"
+    r"otros\s+usuarios|comunidad|colabor|social",
+    re.IGNORECASE,
+)
 _MAFIA_SI = re.compile(r"^\s*(?:s[ií]|yes|si\b)", re.IGNORECASE)
 
 
