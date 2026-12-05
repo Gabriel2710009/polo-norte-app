@@ -144,7 +144,7 @@ def init():
             "max_retries": 4,
             "provider_failure_limit": 3,
             "typing_enabled": True,
-            "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "model": "nvidia/nemotron-3.5-bolt-e4b",
             "prompt_version": "ai-apps-chat-v1",
         }),))
 

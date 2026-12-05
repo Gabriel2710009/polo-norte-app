@@ -15,7 +15,7 @@ class TestDefaults(unittest.TestCase):
         c = config_manager.DEFAULT_AI_APPLICATIONS_CONFIG
         self.assertTrue(c["enabled"])
         self.assertEqual(c["mode"], "live")
-        self.assertEqual(c["model"], "nvidia/nemotron-3.5-lightning-30b-a3b")
+        self.assertEqual(c["model"], "nvidia/nemotron-3.5-bolt-e4b")
         self.assertEqual(c["max_retries"], 4)
         self.assertEqual(c["provider_failure_limit"], 3)
         self.assertTrue(c["typing_enabled"])

@@ -52,10 +52,13 @@ class Base(unittest.TestCase):
             },
         )
         self.app_patch.start()
+        self.activas_patch = patch.object(adb, "listar_activas", return_value=[])
+        self.activas_patch.start()
 
     def tearDown(self):
         if obs._debouncer is not None:
             self._run(obs._debouncer.close())
+        self.activas_patch.stop()
         self.app_patch.stop()
         self.status_patch.stop()
         obs._initialized = False
@@ -295,6 +298,15 @@ class TestRecuperacionYModo(Base):
         aprobar.assert_not_awaited()
         self.channel.send.assert_not_called()
         self.assertEqual(obs.status()["mode"], "dry_run")
+
+    def test_recupera_usuario_del_ticket_tras_reinicio(self):
+        app = {"id": 1, "channel_id": "5001", "user_id": None}
+        self.bot.get_channel.return_value = Mock()
+        with patch.object(adb, "listar_activas", return_value=[app]), \
+             patch.object(adb, "actualizar_aplicacion") as actualizar, \
+             patch.object(obs, "_identificar_creador", return_value=111):
+            self._run(obs._recuperar_usuarios())
+        actualizar.assert_called_once_with(1, user_id="111")
 
     def test_reprocesa_pendientes_si_analysis_enabled(self):
         obs._config["analysis_enabled"] = True

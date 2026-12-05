@@ -317,6 +317,11 @@ async def setup(bot):
             logger.warning("[AI_F1] listener_error nombre=%s error=%s", nombre, e)
 
     await _recover_pending()
+    try:
+        await _recuperar_usuarios()
+    except Exception as e:
+        _state["errors"] += 1
+        logger.warning("[AI] error_recuperando_usuarios error=%s", e)
     if _config.get("maintenance_enabled", False):
         try:
             await retention.reconcile(bot, _config)
@@ -432,6 +437,46 @@ def _app_del_canal(message):
         return ai_applications_db.obtener_aplicacion(str(getattr(canal, "id", 0)))
     except Exception:
         return None
+
+
+def _identificar_creador(channel, bot=None):
+    """Reutiliza el detector existente de creador de ticket."""
+    try:
+        from cogs import blacklist_cog
+        return blacklist_cog._identificar_creador(channel, bot or _bot)
+    except Exception:
+        return None
+
+
+async def _recuperar_usuarios():
+    """Tras un reinicio, recupera el postulante de tickets sin user_id."""
+    bot_id = getattr(getattr(_bot, "user", None), "id", None)
+    for app in ai_applications_db.listar_activas():
+        if app.get("user_id"):
+            continue
+        try:
+            canal = _bot.get_channel(int(app["channel_id"]))
+        except Exception:
+            canal = None
+        if canal is None:
+            continue
+        usuario = _identificar_creador(canal)
+        if not usuario:
+            try:
+                async for mensaje in canal.history(limit=5, oldest_first=True):
+                    autor_id = getattr(mensaje.author, "id", None)
+                    if autor_id and autor_id != bot_id:
+                        usuario = autor_id
+                        break
+            except Exception:
+                usuario = None
+        if usuario:
+            ai_applications_db.actualizar_aplicacion(
+                app["id"], user_id=str(usuario)
+            )
+            logger.info(
+                "[AI] usuario_recuperado app=%s user=%s", app["id"], usuario
+            )
 
 
 async def _es_respuesta_al_bot(message, bot=None):

@@ -43,8 +43,12 @@ class TestPrompt(unittest.TestCase):
 
     def test_system_prompt_identifica_a_polologs_y_al_entrevistador(self):
         self.assertIn("PoloLogs", conversation.SYSTEM_PROMPT)
-        self.assertIn("entrevistador", conversation.SYSTEM_PROMPT)
-        self.assertIn("hola", conversation.SYSTEM_PROMPT.lower())
+        self.assertIn("interlocutor", conversation.SYSTEM_PROMPT)
+        self.assertIn("saluda", conversation.SYSTEM_PROMPT.lower())
+
+    def test_system_prompt_pide_tono_humano(self):
+        self.assertIn("Nunca escribas como un sistema", conversation.SYSTEM_PROMPT)
+        self.assertIn("contexto", conversation.SYSTEM_PROMPT.lower())
 
     def test_system_prompt_incluye_la_plantilla_y_reglas_de_seguridad(self):
         self.assertIn(conversation.PLANTILLA, conversation.SYSTEM_PROMPT)
@@ -69,6 +73,33 @@ class TestFallback(unittest.TestCase):
         self.assertTrue(conversation.es_saludo("holaa"))
         self.assertTrue(conversation.es_saludo("holiii"))
         self.assertIn("PoloLogs", conversation.fallback_reply("holaa", CONFIG))
+
+    def test_se_dirige_por_nombre_cuando_existe(self):
+        texto = conversation.fallback_reply(
+            "hola", CONFIG, interlocutor={"nombre": "Cloe", "categoria": "STAFF"}
+        )
+        self.assertIn("Cloe", texto)
+
+    def test_contexto_del_ticket_en_lenguaje_natural(self):
+        texto = conversation.fallback_reply(
+            "dale, contexto del ticket", CONFIG,
+            interlocutor={"nombre": "Cloe"},
+            contexto={
+                "estado": "OBSERVANDO",
+                "campos": {"edad_ooc": "20", "nombre_ic": None},
+                "preguntas": ["¿Cuál es tu horario?"],
+            },
+        )
+        self.assertIn("Cloe", texto)
+        self.assertIn("edad_ooc", texto)
+        self.assertIn("¿Cuál es tu horario?", texto)
+        self.assertNotIn("nombre_ic", texto)
+
+    def test_contexto_sin_datos(self):
+        texto = conversation.fallback_reply(
+            "contexto", CONFIG, contexto={}
+        )
+        self.assertIn("Todavía no tengo datos", texto)
 
     def test_identidad_segun_system_prompt(self):
         texto = conversation.fallback_reply("¿quién eres?", CONFIG)
@@ -136,7 +167,7 @@ class TestProveedorUsaPromptConversacional(unittest.TestCase):
             return _Resp()
 
         config = {
-            "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "model": "nvidia/nemotron-3.5-bolt-e4b",
             "nvidia_endpoint": "https://integrate.api.nvidia.com/v1",
             "max_retries": 0, "request_timeout_seconds": 1,
             "max_output_tokens": 100, "daily_call_budget": 5,

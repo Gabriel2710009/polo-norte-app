@@ -3,17 +3,19 @@ import os
 import sys
 import unittest
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import discord
 
 from services.ai_applications import conversation, extraction, pipeline
 from tests.test_ai_applications_logic import MENSAJE_LIMPIO
 
 CONFIG = {
     "mode": "dry_run", "analysis_enabled": False, "actions_enabled": False,
-    "model": "nvidia/nemotron-3.5-lightning-30b-a3b", "prompt_version": "v1",
+    "model": "nvidia/nemotron-3.5-bolt-e4b", "prompt_version": "v1",
     "min_age": 16, "min_server_days": 2, "min_weekly_hours": 5,
     "min_hours_per_opening": 1, "require_roleplay_experience": True,
     "require_teamwork": True, "require_blacklist_check": True,
@@ -235,6 +237,25 @@ class TestPipeline(Base):
         escalamiento = [a for a in mensajes if "ESCALATION" in a["clave"]][0]["payload"]
         self.assertNotIn("15 años", escalamiento)
         self.assertNotIn("aprobad", escalamiento.lower())
+
+    def test_aprobado_live_sin_miembro_deriva(self):
+        config = dict(CONFIG, mode="live", analysis_enabled=True,
+                      actions_enabled=True)
+        self.eventos = [self._evento(MENSAJE_LIMPIO)]
+        bot = Mock()
+        bot.get_guild.return_value = None
+        bot.get_message.return_value = None
+        canal = Mock(spec=discord.TextChannel)
+        canal.id = 5001
+        permisos = Mock()
+        permisos.send_messages = True
+        canal.permissions_for.return_value = permisos
+        with patch.object(pipeline.provider, "disponible", return_value=False):
+            res = self._run(pipeline.procesar(1, config, bot=bot, channel=canal))
+        self.assertEqual(res["verdict"], "HUMAN_REVIEW")
+        self.assertEqual(res["motivo"], "postulante_no_resuelto")
+        mensajes = [a for a in self.acciones if a["type"] == "SEND_TICKET_MESSAGE"]
+        self.assertTrue(any("ESCALATION" in a["clave"] for a in mensajes))
 
     def test_modo_live_usa_reply_del_modelo(self):
         config = dict(CONFIG, mode="live", analysis_enabled=True)

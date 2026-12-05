@@ -14,7 +14,7 @@ def analyze_sync(payload, config, system_prompt=None):
 
 
 CONFIG = {
-    "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "model": "nvidia/nemotron-3.5-bolt-e4b",
     "nvidia_endpoint": "https://integrate.api.nvidia.com/v1",
     "max_retries": 1,
     "request_timeout_seconds": 1,
@@ -142,7 +142,7 @@ class TestProveedor(unittest.TestCase):
             capturas["url"],
             "https://integrate.api.nvidia.com/v1/chat/completions",
         )
-        self.assertEqual(capturas["cuerpo"]["model"], "nvidia/nemotron-3.5-lightning-30b-a3b")
+        self.assertEqual(capturas["cuerpo"]["model"], "nvidia/nemotron-3.5-bolt-e4b")
         self.assertEqual(capturas["cuerpo"]["response_format"], {"type": "json_object"})
 
 

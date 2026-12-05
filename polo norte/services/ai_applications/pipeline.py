@@ -106,6 +106,25 @@ async def procesar(application_id, config, bot=None, channel=None):
     campos_previos = {
         clave: fila for clave, fila in db.obtener_campos(application_id).items()
     }
+
+    ultimo_evento = eventos[-1] if eventos else {}
+    autor_id = ultimo_evento.get("author_id")
+    interlocutor = {
+        "user_id": str(autor_id) if autor_id else None,
+        "categoria": ultimo_evento.get("autor_categoria") or "POSTULANTE",
+        "nombre": None,
+    }
+    guild = getattr(channel, "guild", None) if channel is not None else None
+    if guild is not None and autor_id is not None:
+        try:
+            miembro = guild.get_member(int(autor_id))
+            if miembro is not None:
+                interlocutor["nombre"] = getattr(
+                    miembro, "display_name", None
+                ) or getattr(miembro, "name", None)
+        except Exception:
+            pass
+
     payload = conversation.construir_payload(
         [
             {
@@ -118,6 +137,7 @@ async def procesar(application_id, config, bot=None, channel=None):
         campos_previos,
         preguntas_previas,
         config,
+        interlocutor=interlocutor,
     )
 
     modo = str(config.get("mode", "dry_run")).lower()
@@ -281,7 +301,16 @@ async def procesar(application_id, config, bot=None, channel=None):
         else:
             reply_texto = resultado.get("reply")
         if not reply_texto and config.get("answers_enabled", True):
-            reply_texto = conversation.fallback_reply(ultimo_contenido, config)
+            reply_texto = conversation.fallback_reply(
+                ultimo_contenido, config, interlocutor=interlocutor,
+                contexto={
+                    "estado": app.get("state"),
+                    "campos": extraction.snapshot(campos),
+                    "preguntas": [
+                        p.get("question_text") for p in preguntas_previas
+                    ],
+                },
+            )
         if reply_texto:
             ok, razon = messages.validar_mensaje(reply_texto, "REPLY", config)
             if not ok:
@@ -294,12 +323,39 @@ async def procesar(application_id, config, bot=None, channel=None):
                 )
 
     if res["verdict"] == "APPROVED":
+        miembro = None
+        if bot is not None:
+            guild = bot.get_guild(int(app.get("guild_id") or 0))
+            if guild is not None and app.get("user_id"):
+                miembro = guild.get_member(int(app["user_id"]))
+
+        modo = str(config.get("mode", "dry_run")).lower()
+        if modo == "live" and config.get("actions_enabled") and miembro is None:
+            db.actualizar_aplicacion(application_id, state="HUMAN_REVIEW")
+            aviso = await _hablar(
+                application_id, channel, config,
+                messages.compose_escalation(config), "ESCALATION",
+                referencia=f"miembro:{application_id}", reply_to=original_id, bot=bot,
+            )
+            await notifications.notificar_logs(
+                bot, config, application_id,
+                notifications.embed_decision(
+                    application_id,
+                    {"verdict": "HUMAN_REVIEW",
+                     "reasons": ["No se pudo resolver al postulante para asignar el rol"]},
+                    app.get("channel_id"),
+                ),
+            )
+            return {"verdict": "HUMAN_REVIEW", "origen": origen,
+                    "motivo": "postulante_no_resuelto",
+                    "mensajes": {"ESCALATION": aviso}}
+
         planes = actions.preparar_aprobacion(application_id, config)
         estados = {}
         for i, plan in enumerate(planes):
             plan["step"] = str(i)
             estados[plan["action_type"]] = await actions.ejecutar(
-                plan, application_id, config, bot=bot, member=None,
+                plan, application_id, config, bot=bot, member=miembro,
                 channel=channel, embed=notifications.embed_decision(
                     application_id, res, app.get("channel_id")
                 ),

@@ -153,7 +153,7 @@ DEFAULT_AI_APPLICATIONS_CONFIG = {
     # Proveedor y modelo acordados. La API key se lee de NVIDIA_API_KEY,
     # nunca se guarda en esta configuración.
     "provider": "nvidia",
-    "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "model": "nvidia/nemotron-3.5-bolt-e4b",
     "nvidia_endpoint": "https://integrate.api.nvidia.com/v1",
     "prompt_version": "ai-apps-chat-v1",
     "request_timeout_seconds": 20,
@@ -164,7 +164,7 @@ DEFAULT_AI_APPLICATIONS_CONFIG = {
     "max_outbound_chars": 1200,
     "ack_enabled": True,
     "answers_enabled": True,
-    "max_output_tokens": 700,
+    "max_output_tokens": 900,
     "daily_call_budget": 200,
     # Requisitos objetivos del servidor (sin umbrales de puntaje).
     "min_age": 16,
