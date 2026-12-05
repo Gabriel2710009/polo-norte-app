@@ -88,6 +88,19 @@ def compose_answer(pregunta, config=None):
     )
 
 
+def compose_followup(reply, preguntas):
+    """Combina la respuesta de la IA con las preguntas concretas del backend."""
+    lineas = []
+    texto = (reply or "").strip()
+    if texto:
+        lineas.extend([texto[:600], ""])
+    lineas.append("Para continuar, necesito que me aclares:")
+    for i, pregunta in enumerate(preguntas or [], 1):
+        valor = pregunta.get("text") if isinstance(pregunta, dict) else str(pregunta)
+        lineas.append(f"{i}) {valor}")
+    return "\n".join(lineas)
+
+
 def compose_questions(resumen, preguntas):
     """Un único mensaje con todas las aclaraciones pendientes."""
     base = compose_ack(resumen) if resumen else "Recibí tu información."

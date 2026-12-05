@@ -66,7 +66,7 @@ def _horas_por_apertura(texto):
 
 
 def evaluar(campos, config, blacklist_encontrado=False, issues=None,
-            security_flags=None):
+            security_flags=None, requirement_hints=None):
     """Devuelve veredicto, motivos, resultados de reglas y preguntas."""
     config = config or {}
     issues = list(issues or [])
@@ -150,19 +150,32 @@ def evaluar(campos, config, blacklist_encontrado=False, issues=None,
         regla("horas_por_apertura", False, "sin horario")
 
     cualidades = snap.get("cualidades", "")
+    hints = requirement_hints or {}
     if cualidades:
         if config.get("require_roleplay_experience", True):
-            regla("roleplay", bool(_ROLEPLAY.search(cualidades)),
-                  "experiencia en roleplay en cualidades")
-            if not _ROLEPLAY.search(cualidades):
+            # La IA puede evaluar el requisito, pero el backend solo acepta su
+            # juicio si citó evidencia verificada en el texto real.
+            via_modelo = hints.get("roleplay")
+            ok = via_modelo if via_modelo is not None else bool(
+                _ROLEPLAY.search(cualidades)
+            )
+            regla("roleplay", ok,
+                  "evaluado por IA con evidencia verificada" if via_modelo
+                  else "experiencia en roleplay en cualidades")
+            if not ok:
                 preguntas.append({
                     "field": "cualidades",
                     "text": "¿Tenés experiencia en roleplay? Contala en una de tus cualidades.",
                 })
         if config.get("require_teamwork", True):
-            regla("equipo", bool(_EQUIPO.search(cualidades)),
-                  "predisposición para trabajar en equipo")
-            if not _EQUIPO.search(cualidades):
+            via_modelo = hints.get("teamwork")
+            ok = via_modelo if via_modelo is not None else bool(
+                _EQUIPO.search(cualidades)
+            )
+            regla("equipo", ok,
+                  "evaluado por IA con evidencia verificada" if via_modelo
+                  else "predisposición para trabajar en equipo")
+            if not ok:
                 preguntas.append({
                     "field": "cualidades",
                     "text": "¿Cómo trabajás en equipo? Agregalo a tus cualidades.",

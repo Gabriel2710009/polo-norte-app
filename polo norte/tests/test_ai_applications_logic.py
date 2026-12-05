@@ -144,18 +144,69 @@ class TestCualidadesLibres(unittest.TestCase):
         self.assertNotIn("Nombre IC", campos["cualidades"]["value"])
         self.assertEqual(campos["nombre_ic"]["value"].strip(), "Gabriel Lozano")
 
-    def test_amable_social_companero_pasa_roleplay_y_equipo(self):
+    def test_amable_social_companero_no_se_bloquea_por_roleplay(self):
         campos = extraction.fusionar(extraction.extraer_de_texto(
             "→ Tres cualidades del por qué deberíamos elegirte: amable, social y compañero"
         ))
         config = {
             "min_age": 16, "min_server_days": 2, "min_weekly_hours": 5,
-            "min_hours_per_opening": 1, "require_roleplay_experience": True,
+            "min_hours_per_opening": 1, "require_roleplay_experience": False,
             "require_teamwork": True, "require_blacklist_check": True,
         }
         reglas = {r["rule"]: r["ok"] for r in decision.evaluar(campos, config)["rule_results"]}
         self.assertTrue(reglas["equipo"])
-        self.assertFalse(reglas["roleplay"])
+        self.assertNotIn("roleplay", reglas)
+
+    def test_clarification_attempts_no_por_pelotudez(self):
+        for texto in ("cualidades: asdf", "cualidades: jaja", "cualidades: ok"):
+            with self.subTest(texto=texto):
+                self.assertIsNone(
+                    extraction.extraer_de_texto(texto)["fields"]["cualidades"]["value"]
+                )
+
+    def test_cualidad_con_sustancia_se_acepta(self):
+        for texto in (
+            "cualidades: soy paciente y responsable",
+            "cualidades: amable, social y compañero",
+        ):
+            with self.subTest(texto=texto):
+                self.assertIsNotNone(
+                    extraction.extraer_de_texto(texto)["fields"]["cualidades"]["value"]
+                )
+
+
+class TestJuicioIAVerificado(unittest.TestCase):
+    CONFIG = {
+        "min_age": 16, "min_server_days": 2, "min_weekly_hours": 5,
+        "min_hours_per_opening": 1, "require_roleplay_experience": True,
+        "require_teamwork": True, "require_blacklist_check": True,
+    }
+
+    def _campos(self):
+        return extraction.fusionar(extraction.extraer_de_texto(
+            "Edad OOC: 20\nTiempo en el servidor: 30 días\n"
+            "Disponibilidad: 10 horas semanales\n"
+            "Cualidades: responsable y atento\nNombre IC: Ana\n"
+            "Mafia/banda: no\nHorario: 18:00-22:00 (España)"
+        ))
+
+    def test_evidencia_verificada_permite_aprobar(self):
+        res = decision.evaluar(
+            self._campos(), self.CONFIG,
+            requirement_hints={"roleplay": True, "teamwork": True},
+        )
+        self.assertEqual(res["verdict"], "APPROVED")
+
+    def test_sin_evidencia_verificada_se_pregunta(self):
+        res = decision.evaluar(self._campos(), self.CONFIG)
+        self.assertEqual(res["verdict"], "NEEDS_CLARIFICATION")
+
+    def test_juicio_negativo_verificado_pide_aclaracion(self):
+        res = decision.evaluar(
+            self._campos(), self.CONFIG, requirement_hints={"roleplay": False}
+        )
+        preguntas = {p["field"] for p in res["questions"]}
+        self.assertIn("cualidades", preguntas)
 
 
 class TestDecision(unittest.TestCase):

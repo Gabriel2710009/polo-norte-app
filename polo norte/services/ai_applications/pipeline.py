@@ -55,6 +55,26 @@ def _verificar_blacklist(app, campos):
     return encontrado, verificable
 
 
+def _verificar_hints(requirements, texto):
+    """Acepta el juicio de la IA sobre un requisito solo si su evidencia
+    aparece literalmente en la conversación. Si no, se ignora."""
+    import re
+
+    salida = {}
+    if not isinstance(requirements, dict):
+        return salida
+    normalizado = re.sub(r"\s+", " ", (texto or "").lower())
+    for clave in ("roleplay", "teamwork"):
+        item = requirements.get(clave)
+        if not isinstance(item, dict):
+            continue
+        met = item.get("met")
+        evidencia = re.sub(r"\s+", " ", str(item.get("evidence") or "").lower()).strip()
+        if met in (True, False) and evidencia and evidencia in normalizado:
+            salida[clave] = bool(met)
+    return salida
+
+
 def _nuevas_preguntas(decision, preguntas_previas):
     ya = {
         (p.get("field_key"), p.get("question_text"))
@@ -192,9 +212,12 @@ async def procesar(application_id, config, bot=None, channel=None):
     if not verificable:
         issues.append({"field": "blacklist", "detail": "no verificable"})
 
+    hints = _verificar_hints(resultado.get("requirements"), texto)
+    if hints:
+        logger.info("[AI] requisitos_evaluados_por_ia hints=%s", hints)
     res = decision_module.evaluar(
         campos, config, blacklist_encontrado=encontrado,
-        issues=issues, security_flags=flags,
+        issues=issues, security_flags=flags, requirement_hints=hints,
     )
     input_hash = hashlib.sha256(texto.encode("utf-8", "replace")).hexdigest()[:16]
     db.guardar_decision(
@@ -292,6 +315,10 @@ async def procesar(application_id, config, bot=None, channel=None):
     con_contenido = [e for e in eventos if (e.get("content") or "").strip()]
     ultimo_contenido = con_contenido[-1].get("content", "") if con_contenido else ""
 
+    intentos = int(app.get("clarification_attempts") or 0)
+    limite = int(config.get("max_clarifications", 3))
+    nuevas = _nuevas_preguntas(res, preguntas_previas)
+
     # Una sola respuesta conversacional por intervención: saludo, plantilla,
     # respuesta del modelo o FAQ determinista. Nunca ACK + respuesta duplicada.
     reply_texto = None
@@ -300,6 +327,10 @@ async def procesar(application_id, config, bot=None, channel=None):
             reply_texto = conversation.PLANTILLA
         else:
             reply_texto = resultado.get("reply")
+        # Si promete la plantilla, entregarla de verdad.
+        if reply_texto and "plantilla" in reply_texto.lower() and \
+                "Edad OOC" not in reply_texto:
+            reply_texto = conversation.PLANTILLA
         if not reply_texto and config.get("answers_enabled", True):
             reply_texto = conversation.fallback_reply(
                 ultimo_contenido, config, interlocutor=interlocutor,
@@ -311,16 +342,6 @@ async def procesar(application_id, config, bot=None, channel=None):
                     ],
                 },
             )
-        if reply_texto:
-            ok, razon = messages.validar_mensaje(reply_texto, "REPLY", config)
-            if not ok:
-                logger.warning("[AI] reply_rechazado razon=%s", razon)
-                reply_texto = None
-            else:
-                salientes["REPLY"] = await _hablar(
-                    application_id, channel, config, reply_texto, "REPLY",
-                    reply_to=original_id, bot=bot,
-                )
 
     if res["verdict"] == "APPROVED":
         miembro = None
@@ -378,18 +399,7 @@ async def procesar(application_id, config, bot=None, channel=None):
         return {"verdict": "APPROVED", "origen": origen,
                 "acciones": estados, "mensajes": salientes}
 
-    # Si ya respondimos conversationalmente, no gastamos intentos de
-    # aclaración ni derivamos en el mismo turno: el postulante aún no habló.
-    if salientes.get("REPLY"):
-        return {
-            "verdict": res["verdict"], "origen": origen,
-            "mensajes": salientes, "omitir_preguntas": True,
-        }
-
     # Preguntas: como máximo las configuradas, sin repetir y sin rechazo.
-    intentos = int(app.get("clarification_attempts") or 0)
-    limite = int(config.get("max_clarifications", 3))
-    nuevas = _nuevas_preguntas(res, preguntas_previas)
     if res["verdict"] == "HUMAN_REVIEW" or not nuevas or intentos >= limite:
         db.actualizar_aplicacion(application_id, state="HUMAN_REVIEW")
         # No se revela al postulante un motivo sensible (blacklist) ni un
@@ -418,18 +428,52 @@ async def procesar(application_id, config, bot=None, channel=None):
         if pid is not None:
             enviadas.append({"field": pregunta["field"], "text": pregunta["text"], "pid": pid})
 
+    es_social = (
+        conversation.es_saludo(ultimo_contenido)
+        or conversation.es_solicitud_plantilla(ultimo_contenido)
+    )
+    if es_social and reply_texto and enviadas:
+        # Saludos y plantillas no consumen intentos de aclaración.
+        ok, razon = messages.validar_mensaje(reply_texto, "REPLY", config)
+        if ok:
+            salientes["REPLY"] = await _hablar(
+                application_id, channel, config, reply_texto, "REPLY",
+                reply_to=original_id, bot=bot,
+            )
+        return {"verdict": res["verdict"], "origen": origen,
+                "mensajes": salientes, "omitir_preguntas": True}
+
     if enviadas:
-        estado = await _hablar(
-            application_id, channel, config,
-            messages.compose_questions(ultimo_contenido, enviadas), "QUESTION",
-            reply_to=original_id, bot=bot,
-        )
-        if estado.get("status") == "ENVIADO":
+        # Un solo mensaje: lo que dijo la IA + las preguntas concretas del
+        # backend, para que el postulante siempre sepa qué falta.
+        final = messages.compose_followup(reply_texto, enviadas)
+        ok, razon = messages.validar_mensaje(final, "QUESTION", config)
+        if not ok:
+            logger.warning("[AI] followup_rechazado razon=%s", razon)
+            final = messages.compose_questions(ultimo_contenido, enviadas)
+            ok, razon = messages.validar_mensaje(final, "QUESTION", config)
+        if ok:
+            estado = await _hablar(
+                application_id, channel, config, final, "QUESTION",
+                reply_to=original_id, bot=bot,
+            )
+            if estado.get("status") == "ENVIADO":
+                for item in enviadas:
+                    db.marcar_pregunta_respondida(item["pid"])
             for item in enviadas:
-                db.marcar_pregunta_respondida(item["pid"])
-        for item in enviadas:
-            item["status"] = estado.get("status")
-        salientes["QUESTIONS"] = enviadas
+                item["status"] = estado.get("status")
+            salientes["QUESTIONS"] = enviadas
+        else:
+            logger.warning("[AI] mensaje_preguntas_no_enviado razon=%s", razon)
+    elif reply_texto:
+        ok, razon = messages.validar_mensaje(reply_texto, "REPLY", config)
+        if ok:
+            salientes["REPLY"] = await _hablar(
+                application_id, channel, config, reply_texto, "REPLY",
+                reply_to=original_id, bot=bot,
+            )
+        else:
+            logger.warning("[AI] reply_rechazado razon=%s", razon)
 
     db.actualizar_aplicacion(
         application_id, clarification_attempts=intentos + len(enviadas)

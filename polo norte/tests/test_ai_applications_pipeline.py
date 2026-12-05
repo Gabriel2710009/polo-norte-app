@@ -216,9 +216,10 @@ class TestPipeline(Base):
         res = self._run(pipeline.procesar(1, CONFIG))
         mensajes = [a for a in self.acciones if a["type"] == "SEND_TICKET_MESSAGE"]
         propositos = [a["clave"].split(":")[3] for a in mensajes]
-        self.assertIn("REPLY", propositos)
-        respuesta = [a for a in mensajes if "REPLY" in a["clave"]][0]["payload"]
+        self.assertEqual(propositos, ["QUESTION"])
+        respuesta = mensajes[0]["payload"]
         self.assertIn("16", respuesta)
+        self.assertIn("Para continuar, necesito que me aclares", respuesta)
         self.assertNotIn("prompt", respuesta.lower())
         self.assertEqual(res["verdict"], "NEEDS_INFORMATION")
         self.assertFalse(any("ACK" in p for p in propositos))
@@ -278,6 +279,59 @@ class TestPipeline(Base):
         self.assertNotIn("ACK", propositos)
         texto = [a for a in mensajes if "REPLY" in a["clave"]][0]["payload"]
         self.assertEqual(texto, resultado["reply"])
+
+    def test_hint_de_ia_con_evidencia_real_se_usa(self):
+        texto = MENSAJE_LIMPIO.replace(
+            "me gusta trabajar en equipo con los demás.",
+            "me gusta trabajar en equipo con los demás.",
+        )
+        self.eventos = [self._evento(texto)]
+        resultado = {
+            "reply": None,
+            "fields": {k: {"value": None, "evidence": None}
+                       for k in extraction.CAMPOS},
+            "requirements": {
+                "roleplay": {"met": True,
+                             "evidence": "tengo experiencia en roleplay desde hace años"},
+                "teamwork": {"met": True,
+                             "evidence": "me gusta trabajar en equipo"},
+            },
+            "issues": [], "questions": [],
+            "security_flags": {"injection": False, "insult": False},
+        }
+        with patch.object(pipeline.provider, "disponible", return_value=True), \
+             patch.object(pipeline.provider, "analyze", new_callable=AsyncMock,
+                          return_value={"ok": True, "data": resultado}), \
+             patch.object(pipeline.decision_module, "evaluar",
+                          wraps=pipeline.decision_module.evaluar) as evaluar:
+            res = self._run(pipeline.procesar(1, dict(CONFIG, mode="live",
+                                                     analysis_enabled=True)))
+        self.assertEqual(
+            evaluar.call_args.kwargs["requirement_hints"],
+            {"roleplay": True, "teamwork": True},
+        )
+        self.assertNotEqual(res["verdict"], "NEEDS_CLARIFICATION")
+
+    def test_hint_de_ia_sin_evidencia_real_se_ignora(self):
+        self.eventos = [self._evento("Edad OOC: 20")]
+        resultado = {
+            "reply": None,
+            "fields": {k: {"value": None, "evidence": None}
+                       for k in extraction.CAMPOS},
+            "requirements": {
+                "roleplay": {"met": True, "evidence": "texto que no existe"},
+            },
+            "issues": [], "questions": [],
+            "security_flags": {"injection": False, "insult": False},
+        }
+        with patch.object(pipeline.provider, "disponible", return_value=True), \
+             patch.object(pipeline.provider, "analyze", new_callable=AsyncMock,
+                          return_value={"ok": True, "data": resultado}), \
+             patch.object(pipeline.decision_module, "evaluar",
+                          wraps=pipeline.decision_module.evaluar) as evaluar:
+            self._run(pipeline.procesar(1, dict(CONFIG, mode="live",
+                                               analysis_enabled=True)))
+        self.assertEqual(evaluar.call_args.kwargs["requirement_hints"], {})
 
     def test_reply_que_adelanta_aprobacion_se_descarta(self):
         config = dict(CONFIG, mode="live", analysis_enabled=True)

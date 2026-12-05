@@ -40,6 +40,10 @@ Esquema de salida:
     "nombre_ic": {"value": string|null, "evidence": string|null},
     "horario": {"value": string|null, "evidence": string|null}
   },
+  "requirements": {
+    "roleplay": {"met": boolean|null, "evidence": string|null},
+    "teamwork": {"met": boolean|null, "evidence": string|null}
+  },
   "issues": [{"field": string, "detail": string}],
   "questions": [{"field": string, "text": string}],
   "security_flags": {

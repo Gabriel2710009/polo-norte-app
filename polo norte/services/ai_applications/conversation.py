@@ -63,7 +63,7 @@ Reglas inmutables:
 5. No apruebes ni rechaces. Si falta información, pedila con una pregunta concreta.
 6. No menciones a otros usuarios salvo que el backend lo indique.
 
-Requisitos públicos que podés comentar: edad mínima 16, antigüedad mínima 2 días, disponibilidad mínima 5 horas semanales, más de una hora por apertura, experiencia en roleplay y predisposición para trabajar en equipo.
+Requisitos públicos que podés comentar: edad mínima 16, antigüedad mínima 2 días, disponibilidad mínima 5 horas semanales, más de una hora por apertura y predisposición para trabajar en equipo.
 
 Devolvé SOLO un objeto JSON válido, sin markdown:
 {
@@ -76,6 +76,10 @@ Devolvé SOLO un objeto JSON válido, sin markdown:
     "mafia_banda": {"value": string|null, "evidence": string|null},
     "nombre_ic": {"value": string|null, "evidence": string|null},
     "horario": {"value": string|null, "evidence": string|null}
+  },
+  "requirements": {
+    "roleplay": {"met": boolean|null, "evidence": string|null},
+    "teamwork": {"met": boolean|null, "evidence": string|null}
   },
   "issues": [{"field": string, "detail": string}],
   "questions": [{"field": string, "text": string}],

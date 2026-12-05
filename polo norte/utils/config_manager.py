@@ -171,7 +171,8 @@ DEFAULT_AI_APPLICATIONS_CONFIG = {
     "min_server_days": 2,
     "min_weekly_hours": 5,
     "min_hours_per_opening": 1,
-    "require_roleplay_experience": True,
+    # No se evalúa: se acepta cualquier cualidad con sustancia.
+    "require_roleplay_experience": False,
     "require_teamwork": True,
     "require_blacklist_check": True,
     "retention_days": 7,

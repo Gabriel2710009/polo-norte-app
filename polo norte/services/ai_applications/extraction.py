@@ -37,6 +37,18 @@ _PATRON_CUALIDADES = re.compile(
 )
 
 
+def es_pelotudez(texto):
+    """Texto sin sustancia que no debe contar como respuesta."""
+    texto = (texto or "").strip()
+    if len(texto) < 8:
+        return True
+    palabras = re.findall(r"[A-Za-z\u00c1\u00c9\u00cd\u00d3\u00da\u00e1\u00e9\u00ed\u00f3\u00fa\u00d1\u00f1]{2,}", texto)
+    if len(palabras) < 2:
+        return True
+    letras = "".join(palabras).lower()
+    return len(set(letras)) <= 2
+
+
 def _parece_respuesta_libre(texto):
     """Acepta una respuesta desarrollada aunque no use etiquetas.
 
@@ -91,6 +103,9 @@ def validar_resultado(resultado):
     flags = resultado.get("security_flags", {})
     if not isinstance(flags, dict):
         return False, "security_flags_invalido"
+    requirements = resultado.get("requirements", {})
+    if requirements is not None and not isinstance(requirements, dict):
+        return False, "requirements_invalido"
     return True, None
 
 
@@ -133,6 +148,11 @@ def extraer_de_texto(texto):
     m = _PATRON_CUALIDADES.search(texto)
     if m:
         texto_cualidades = m.group(1).strip()
+        # Quita restos de la etiqueta ("del por qué deberíamos elegirte:").
+        texto_cualidades = re.sub(
+            r"^(?:del?\s+)?por\s+qu[eé][^:]{0,60}:\s*", "",
+            texto_cualidades, flags=re.IGNORECASE,
+        ).strip()
         if texto_cualidades:
             campos["cualidades"] = {
                 "value": texto_cualidades[:500],
@@ -173,6 +193,10 @@ def extraer_de_texto(texto):
     # Schema estable: los siete campos siempre presentes, aunque sean null.
     for clave in CAMPOS:
         campos.setdefault(clave, {"value": None, "evidence": None})
+
+    # Cualidades: se acepta cualquier texto con sustancia, no pelotudeces.
+    if campos["cualidades"]["value"] and es_pelotudez(campos["cualidades"]["value"]):
+        campos["cualidades"] = {"value": None, "evidence": None}
 
     issues = []
     questions = []
