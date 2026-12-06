@@ -300,6 +300,11 @@ def fallback_reply(texto, config=None, interlocutor=None, contexto=None):
                 f"¡Hola{saludo_nombre}! Todo bien, acá ando mirando el ticket. "
                 + resumen_contexto(contexto)
             )
+        if (contexto or {}).get("veredicto") == "APPROVED":
+            return (
+                f"¡Hola{saludo_nombre}! Tu etapa escrita ya está aprobada; "
+                "ahora sigue la entrevista oral con el equipo."
+            )
         return (
             f"¡Hola{saludo_nombre}! Soy PoloLogs, encargado de tu postulación. "
             "¿Me pasás los datos de la plantilla para seguir? "

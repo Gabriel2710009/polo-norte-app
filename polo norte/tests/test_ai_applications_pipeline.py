@@ -135,7 +135,7 @@ class TestPipeline(Base):
         self.assertEqual(self.aprobacion.await_count, 0)
         acciones_reales = [a for a in self.acciones
                            if a["type"] != "SEND_TICKET_MESSAGE"]
-        self.assertEqual(len(acciones_reales), 4)
+        self.assertEqual(len(acciones_reales), 3)
         self.assertTrue(all(a["status"] == "SIMULADO" for a in self.acciones))
         mensajes = [a for a in self.acciones
                     if a["type"] == "SEND_TICKET_MESSAGE"]
@@ -237,10 +237,22 @@ class TestPipeline(Base):
         self.assertEqual(res["verdict"], "NEEDS_INFORMATION")
         self.assertFalse(any("ACK" in p for p in propositos))
 
-    def test_derivacion_comunica_estado_sin_revelar_motivo_interno(self):
-        import copy
+    def test_edad_insuficiente_explica_antes_de_derivar(self):
         campos = extraction.fusionar(extraction.extraer_de_texto(MENSAJE_LIMPIO))
         campos["edad_ooc"] = {"normalized_value": "15", "raw_value": "15"}
+        self.eventos = [self._evento(MENSAJE_LIMPIO)]
+        with patch.object(pipeline.extraction, "fusionar", return_value=campos):
+            res = self._run(pipeline.procesar(1, CONFIG))
+        self.assertEqual(res["verdict"], "NEEDS_CLARIFICATION")
+        mensajes = [a for a in self.acciones if a["type"] == "SEND_TICKET_MESSAGE"]
+        texto = " ".join(a["payload"] for a in mensajes)
+        self.assertIn("16", texto)
+        self.assertNotIn("ESCALATION", [a["clave"].split(":")[3] for a in mensajes])
+
+    def test_derivacion_comunica_estado_sin_revelar_motivo_interno(self):
+        campos = extraction.fusionar(extraction.extraer_de_texto(MENSAJE_LIMPIO))
+        campos["edad_ooc"] = {"normalized_value": "15", "raw_value": "15"}
+        self.app["clarification_attempts"] = 3
         self.eventos = [self._evento(MENSAJE_LIMPIO)]
         with patch.object(pipeline.extraction, "fusionar", return_value=campos):
             res = self._run(pipeline.procesar(1, CONFIG))
@@ -324,6 +336,16 @@ class TestPipeline(Base):
             {"roleplay": True, "teamwork": True},
         )
         self.assertNotEqual(res["verdict"], "NEEDS_CLARIFICATION")
+
+    def test_hint_de_ia_con_evidencia_aproximada_se_usa(self):
+        from services.ai_applications import pipeline as p
+        texto = "Me considero sociable, con buen rollo y sé manejar las cosas."
+        hints = p._verificar_hints(
+            {"teamwork": {"met": True,
+                          "evidence": "sociable y buen rollo manejando cosas"}},
+            texto,
+        )
+        self.assertEqual(hints, {"teamwork": True})
 
     def test_hint_de_ia_sin_evidencia_real_se_ignora(self):
         self.eventos = [self._evento("Edad OOC: 20")]

@@ -88,9 +88,15 @@ class TestExtraccionPlantillaReal(unittest.TestCase):
         campos = extraction.extraer_de_texto(PLANTILLA_REAL)["fields"]
         self.assertEqual(campos["tiempo_servidor"]["value"], "2 años")
 
+    def test_region_espanol_coloquial(self):
+        campos = extraction.extraer_de_texto(
+            "→ Horario en el que puedas trabajar (España/Latam): soy español"
+        )["fields"]
+        self.assertIn("ESPAÑA", campos["horario"]["value"])
+
     def test_region_latam_sin_rangos(self):
         campos = extraction.extraer_de_texto(PLANTILLA_REAL)["fields"]
-        self.assertIn("LATAM", campos["horario"]["value"])
+        self.assertIn("LATINOAMERICA", campos["horario"]["value"])
 
     def test_no_pregunta_por_tiempo_ni_horas(self):
         config = {
@@ -233,18 +239,31 @@ class TestDecision(unittest.TestCase):
             campo["confidence"] = 0.01
         self.assertEqual(decision.evaluar(campos, self.config)["verdict"], "APPROVED")
 
-    def test_edad_insuficiente_deriva_a_revision_no_rechaza(self):
+    def test_edad_insuficiente_explica_y_pregunta_antes_de_derivar(self):
         campos = dict(self.campos)
         campos["edad_ooc"] = {"normalized_value": "15", "raw_value": "15"}
         res = decision.evaluar(campos, self.config)
-        self.assertEqual(res["verdict"], "HUMAN_REVIEW")
+        self.assertEqual(res["verdict"], "NEEDS_CLARIFICATION")
         self.assertNotIn("REJECTED", res["verdict"])
+        texto = " ".join(p["text"] for p in res["questions"])
+        self.assertIn("16", texto)
 
-    def test_antiguedad_y_horas_insuficientes_derivan(self):
+    def test_horas_insuficientes_explica_el_minimo(self):
+        campos = dict(self.campos)
+        campos["disponibilidad_horas"] = {"normalized_value": "3", "raw_value": "3"}
+        res = decision.evaluar(campos, self.config)
+        self.assertEqual(res["verdict"], "NEEDS_CLARIFICATION")
+        pregunta = [p for p in res["questions"] if p["field"] == "disponibilidad_horas"][0]
+        self.assertIn("5", pregunta["text"])
+        self.assertIn("3", pregunta["text"])
+
+    def test_antiguedad_insuficiente_explica_el_minimo(self):
         campos = dict(self.campos)
         campos["tiempo_servidor"] = {"normalized_value": "1", "raw_value": "1"}
-        campos["disponibilidad_horas"] = {"normalized_value": "4", "raw_value": "4"}
-        self.assertEqual(decision.evaluar(campos, self.config)["verdict"], "HUMAN_REVIEW")
+        res = decision.evaluar(campos, self.config)
+        self.assertEqual(res["verdict"], "NEEDS_CLARIFICATION")
+        texto = " ".join(p["text"] for p in res["questions"])
+        self.assertIn("2 días", texto)
 
     def test_blacklist_deriva_a_revision(self):
         res = decision.evaluar(self.campos, self.config, blacklist_encontrado=True)

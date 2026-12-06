@@ -9,6 +9,7 @@ Discord.
 import asyncio
 import hashlib
 import logging
+import os
 import time
 
 import discord
@@ -61,8 +62,21 @@ def _simulado(config):
     )
 
 
+def _canal_logs(config):
+    """Los avisos operativos van al canal de logs, no al chat de entrevistadores."""
+    try:
+        canal = int(os.getenv("LOG_CHANNEL_ID", "0") or 0)
+    except (TypeError, ValueError):
+        canal = 0
+    return str(canal or config.get("supervisor_channel_id", 0))
+
+
 def preparar_aprobacion(application_id, config):
-    """Plan de acciones para la aprobación de la etapa escrita."""
+    """Plan de acciones para la aprobación de la etapa escrita.
+
+    Un único aviso (LOG_RESULT) dirigido al canal de logs: NOTIFY_STAFF
+    duplicaba el mismo embed en el mismo destino.
+    """
     return [
         {
             "action_type": "ASSIGN_ROLE",
@@ -72,8 +86,7 @@ def preparar_aprobacion(application_id, config):
             "action_type": "RENAME_CHANNEL",
             "target_id": str(config.get("approved_channel_name", "espera-entrevista")),
         },
-        {"action_type": "LOG_RESULT", "target_id": str(config.get("supervisor_channel_id", 0))},
-        {"action_type": "NOTIFY_STAFF", "target_id": str(config.get("supervisor_channel_id", 0))},
+        {"action_type": "LOG_RESULT", "target_id": _canal_logs(config)},
     ]
 
 

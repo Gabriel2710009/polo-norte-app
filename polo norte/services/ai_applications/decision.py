@@ -15,7 +15,8 @@ _RANGO = re.compile(r"(\d{1,2})[:.](\d{2})\s*(?:-|a|hasta)\s*(\d{1,2})[:.](\d{2}
 _ROLEPLAY = re.compile(r"roleplay|role\s*play|\brp\b|interpretaci[oó]n|personaje", re.IGNORECASE)
 _EQUIPO = re.compile(
     r"equipo|team|compa[nñ]er|cooper|trabajar (?:con|en)|juntos|"
-    r"otros\s+usuarios|comunidad|colabor|social",
+    r"otros\s+usuarios|comunidad|colabor|social|buen\s+rollo|"
+    r"buena\s+onda|me\s+llevo\s+bien|sociable",
     re.IGNORECASE,
 )
 _MAFIA_SI = re.compile(r"^\s*(?:s[ií]|yes|si\b)", re.IGNORECASE)
@@ -220,10 +221,42 @@ def evaluar(campos, config, blacklist_encontrado=False, issues=None,
                          "horas_por_apertura", "blacklist") and not r["ok"]
     ]
     if fallos_objetivos:
+        # Primero se explica el requisito y se vuelve a preguntar. La
+        # derivación llega después, cuando se agotan las aclaraciones.
+        explicaciones = {
+            "edad": (
+                "edad_ooc",
+                f"La edad mínima es {int(min_age)} años y me indicaste "
+                f"{snap.get('edad_ooc', 'un valor menor')}. ¿Cuál es tu edad OOC real?",
+            ),
+            "antiguedad": (
+                "tiempo_servidor",
+                f"La antigüedad mínima es {int(min_dias)} días y me indicaste "
+                f"{snap.get('tiempo_servidor', 'menos')}. ¿Cuánto tiempo llevás realmente en el servidor?",
+            ),
+            "disponibilidad": (
+                "disponibilidad_horas",
+                f"El mínimo son {int(min_horas)} horas semanales y me indicaste "
+                f"{snap.get('disponibilidad_horas', 'algo que no pude leer')}. "
+                "¿Cuántas horas reales podés dedicar por semana?",
+            ),
+            "horas_por_apertura": (
+                "horario",
+                f"Necesito más de {int(min_apertura)} hora por apertura. "
+                "Contame tus horarios concretos (por ejemplo 18:00-21:00).",
+            ),
+        }
+        for r in fallos_objetivos:
+            if r["rule"] == "blacklist":
+                continue
+            campo, texto = explicaciones.get(
+                r["rule"], (r["rule"], f"Revisemos {r['rule']}: {r['detail']}.")
+            )
+            preguntas.append({"field": campo, "text": texto})
         return _resultado(
-            "HUMAN_REVIEW",
-            [f"requisito objetivo no verificado: {r['rule']}" for r in fallos_objetivos],
-            reglas, faltantes, [], flags, issues,
+            "NEEDS_CLARIFICATION",
+            [f"requisito no cumplido aún: {r['rule']}" for r in fallos_objetivos],
+            reglas, faltantes, preguntas, flags, issues,
         )
     if issues:
         return _resultado(

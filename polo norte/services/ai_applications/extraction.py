@@ -79,7 +79,7 @@ _PATRON_REGION = re.compile(
     r"\b(LATAM|LATINOAM[eé]RICA|ESPA[nñ]A|SPAIN)\b", re.IGNORECASE
 )
 
-_REGION_ES = re.compile(r"espa[nñ]a|spain", re.IGNORECASE)
+_REGION_ES = re.compile(r"espa[nñ]a|spain|espa[nñ]ol(?:a)?|espa[nñ]ola", re.IGNORECASE)
 _REGION_LATAM = re.compile(
     r"latinoam[eé]rica|latam|argentina|m[eé]xico|colombia|chile|per[uú]|bolivia|uruguay|paraguay|venezuela|ecuador",
     re.IGNORECASE,
@@ -183,12 +183,15 @@ def extraer_de_texto(texto):
         )
         campos["horario"]["value"] = f"{campos['horario']['value']} ({region})"
     else:
-        m_region = _PATRON_REGION.search(texto_horario)
-        if m_region:
-            campos["horario"] = {
-                "value": m_region.group(1).upper(),
-                "evidence": m_region.group(0),
-            }
+        if _REGION_ES.search(texto_horario):
+            region = "ESPAÑA"
+        elif _REGION_LATAM.search(texto_horario):
+            region = "LATINOAMERICA"
+        else:
+            m_region = _PATRON_REGION.search(texto_horario)
+            region = m_region.group(1).upper() if m_region else None
+        if region:
+            campos["horario"] = {"value": region, "evidence": region}
 
     # Schema estable: los siete campos siempre presentes, aunque sean null.
     for clave in CAMPOS:

@@ -66,22 +66,48 @@ def _verificar_blacklist(app, campos):
     return encontrado, verificable
 
 
-def _verificar_hints(requirements, texto):
-    """Acepta el juicio de la IA sobre un requisito solo si su evidencia
-    aparece literalmente en la conversación. Si no, se ignora."""
+def _normalizar_texto(valor):
+    import re
+    import unicodedata
+
+    texto = unicodedata.normalize("NFKD", str(valor or "").lower())
+    texto = "".join(c for c in texto if not unicodedata.combining(c))
+    return re.sub(r"\s+", " ", texto).strip()
+
+
+def _coincide(evidencia, texto):
+    """La cita de la IA debe estar respaldada por el texto real.
+
+    Se acepta literal o aproximada (al menos 60% de sus palabras de 4+
+    letras presentes), porque el modelo parafrasea.
+    """
     import re
 
+    evidencia = _normalizar_texto(evidencia)
+    texto = _normalizar_texto(texto)
+    if not evidencia or not texto:
+        return False
+    if evidencia in texto:
+        return True
+    palabras = [p for p in re.findall(r"\w{4,}", evidencia)]
+    if len(palabras) < 2:
+        return False
+    presentes = sum(1 for p in palabras if p in texto)
+    return presentes / len(palabras) >= 0.6
+
+
+def _verificar_hints(requirements, texto):
+    """Acepta el juicio de la IA si su evidencia está respaldada por el texto."""
     salida = {}
     if not isinstance(requirements, dict):
         return salida
-    normalizado = re.sub(r"\s+", " ", (texto or "").lower())
     for clave in ("roleplay", "teamwork"):
         item = requirements.get(clave)
         if not isinstance(item, dict):
             continue
         met = item.get("met")
-        evidencia = re.sub(r"\s+", " ", str(item.get("evidence") or "").lower()).strip()
-        if met in (True, False) and evidencia and evidencia in normalizado:
+        evidencia = str(item.get("evidence") or "").strip()
+        if met in (True, False) and evidencia and _coincide(evidencia, texto):
             salida[clave] = bool(met)
     return salida
 
@@ -125,9 +151,10 @@ async def procesar(application_id, config, bot=None, channel=None):
     app = db.obtener_aplicacion_por_id(application_id)
     if not app or app.get("state") in ("BLOQUEADO", "ARCHIVADO"):
         return {"omitido": True, "motivo": "estado_terminal"}
-    # En revisión humana la IA puede conversar, pero nunca aprobar ni ejecutar
-    # acciones: la intervención del staff tiene prioridad.
-    solo_conversacion = app.get("state") == "HUMAN_REVIEW"
+    # En revisión humana o con el escrito ya aprobado la IA puede conversar,
+    # pero nunca volver a aprobar ni ejecutar acciones (evita duplicados).
+    ya_aprobado = app.get("stage") == "ESCRITO_APROBADO"
+    solo_conversacion = app.get("state") == "HUMAN_REVIEW" or ya_aprobado
 
     eventos = _eventos_autorizados(
         db.obtener_eventos(application_id, limite=60)
@@ -318,15 +345,19 @@ async def procesar(application_id, config, bot=None, channel=None):
             texto_reply = conversation.fallback_reply(
                 ultimo, config, interlocutor=interlocutor, contexto=contexto
             ) or conversation.respuesta_estado(contexto)
-        ok, razon = messages.validar_mensaje(texto_reply, "REPLY", config)
+        # Informar una aprobación ya validada es seguro; ninguna acción se
+        # ejecuta en esta rama.
+        proposito = "RESULT_APPROVED" if contexto["veredicto"] == "APPROVED" else "REPLY"
+        aprobada = proposito == "RESULT_APPROVED"
+        ok, razon = messages.validar_mensaje(texto_reply, proposito, config, aprobada)
         if not ok:
             logger.warning("[AI] reply_revision_rechazado razon=%s", razon)
             texto_reply = None
         envio = None
         if texto_reply:
             envio = await _hablar(
-                application_id, channel, config, texto_reply, "REPLY",
-                reply_to=original_id, bot=bot,
+                application_id, channel, config, texto_reply, proposito,
+                aprobada, reply_to=original_id, bot=bot,
             )
         return {"verdict": "HUMAN_REVIEW", "origen": origen,
                 "solo_conversacion": True, "mensajes": {"REPLY": envio}}

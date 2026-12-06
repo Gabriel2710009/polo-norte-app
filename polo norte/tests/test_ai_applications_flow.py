@@ -68,8 +68,19 @@ class TestFlujoConversacional(Base):
 
         # Acciones de aprobación preparadas y simuladas.
         tipos = [a["type"] for a in self.acciones if a["type"] != "SEND_TICKET_MESSAGE"]
-        for esperado in ("ASSIGN_ROLE", "RENAME_CHANNEL", "LOG_RESULT", "NOTIFY_STAFF"):
+        for esperado in ("ASSIGN_ROLE", "RENAME_CHANNEL", "LOG_RESULT"):
             self.assertIn(esperado, tipos)
+        self.assertNotIn("NOTIFY_STAFF", tipos)
+
+        # Un mensaje posterior no vuelve a aprobar ni duplica avisos.
+        total_antes = len(self.acciones)
+        self.eventos.append(self._evento("hola", mid="102"))
+        self._run(pipeline.procesar(1, CONFIG))
+        nuevas = self.acciones[total_antes:]
+        self.assertFalse(any(
+            a["type"] in ("ASSIGN_ROLE", "RENAME_CHANNEL", "LOG_RESULT")
+            for a in nuevas
+        ))
 
     def test_no_duplica_respuesta_ante_mismo_evento(self):
         self.eventos = [self._evento("hola", mid="200")]

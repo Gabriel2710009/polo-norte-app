@@ -51,6 +51,13 @@ class TestAcciones(Base):
                 {"action_type": "BAN_USER", "target_id": "1"}, 1, DRY
             ))
 
+    def test_aviso_de_aprobacion_va_al_canal_de_logs(self):
+        with patch.dict(os.environ, {"LOG_CHANNEL_ID": "777"}, clear=False):
+            planes = actions.preparar_aprobacion(1, DRY)
+        destinos = {p["action_type"]: p["target_id"] for p in planes}
+        self.assertEqual(destinos["LOG_RESULT"], "777")
+        self.assertNotIn("NOTIFY_STAFF", destinos)
+
     def test_dry_run_no_toca_discord(self):
         member = Mock()
         member.add_roles = AsyncMock()
@@ -64,7 +71,7 @@ class TestAcciones(Base):
                     embed=Mock(), motivo="prueba",
                 ))
                 self.assertEqual(res["status"], "SIMULADO")
-        self.assertEqual(registrar.call_count, 4)
+        self.assertEqual(registrar.call_count, 3)
         member.add_roles.assert_not_awaited()
         channel.edit.assert_not_awaited()
         channel.send.assert_not_awaited()

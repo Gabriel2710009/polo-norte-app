@@ -15,7 +15,8 @@ def embed_decision(application_id, decision, canal=None):
         title="🤖 AI Applications — evaluación",
         color=discord.Color.gold(),
     )
-    embed.add_field(name="Ticket", value=f"<#{canal}>" if canal else str(application_id), inline=True)
+    ticket = f"<#{canal}> (`{canal}`)" if canal else str(application_id)
+    embed.add_field(name="Ticket", value=ticket, inline=True)
     embed.add_field(name="Veredicto", value=str(decision.get("verdict")), inline=True)
     motivos = decision.get("reasons") or []
     embed.add_field(
