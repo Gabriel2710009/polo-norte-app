@@ -73,10 +73,22 @@ def _normalizar_contenido(mensaje):
     return contenido
 
 
+def _es_timeout(error):
+    return isinstance(error, TimeoutError) or "timed out" in str(error).lower()
+
+
+def _modelos(config):
+    """Modelo principal primero y luego los fallbacks, sin repetir."""
+    modelos = []
+    for modelo in [config.get("model")] + list(config.get("fallback_models") or []):
+        if modelo and modelo not in modelos:
+            modelos.append(modelo)
+    return modelos
+
+
 async def _completar(cuerpo, config):
-    """POST al endpoint con reintentos. Devuelve (mensaje, tokens)."""
+    """POST al endpoint con reintentos y fallback de modelos. Devuelve (mensaje, tokens)."""
     url = f"{str(config['nvidia_endpoint']).rstrip('/')}/chat/completions"
-    datos = json.dumps(cuerpo, ensure_ascii=False).encode("utf-8")
     cabeceras = {
         "Content-Type": "application/json",
         "Authorization": f"Bearer {api_key()}",
@@ -84,29 +96,42 @@ async def _completar(cuerpo, config):
     intentos = max(0, int(config.get("max_retries", 2)))
     timeout = float(config.get("request_timeout_seconds", 20))
     ultimo = None
-    for intento in range(intentos + 1):
-        _uso["llamadas"] += 1
-        try:
-            req = urllib_request.Request(url, data=datos, headers=cabeceras, method="POST")
-            crudo = await asyncio.to_thread(_peticion, req, timeout)
-            mensaje = crudo["choices"][0]["message"]
-            tokens = (crudo.get("usage") or {}).get("total_tokens", 0)
-            _uso["tokens"] += int(tokens or 0)
-            logger.info(
-                "[AI] respuesta_recibida model=%s intento=%s tokens=%s",
-                config["model"], intento + 1, tokens,
+    modelos = _modelos(config)
+    for indice, modelo in enumerate(modelos):
+        cuerpo["model"] = modelo
+        datos = json.dumps(cuerpo, ensure_ascii=False).encode("utf-8")
+        # El principal agota los reintentos; cada fallback se prueba una vez.
+        intentos_modelo = intentos if indice == 0 else 0
+        for intento in range(intentos_modelo + 1):
+            _uso["llamadas"] += 1
+            try:
+                req = urllib_request.Request(url, data=datos, headers=cabeceras, method="POST")
+                crudo = await asyncio.to_thread(_peticion, req, timeout)
+                mensaje = crudo["choices"][0]["message"]
+                tokens = (crudo.get("usage") or {}).get("total_tokens", 0)
+                _uso["tokens"] += int(tokens or 0)
+                logger.info(
+                    "[AI] respuesta_recibida model=%s intento=%s tokens=%s",
+                    modelo, intento + 1, tokens,
+                )
+                return mensaje, tokens
+            except urllib_error.HTTPError as e:
+                ultimo = f"HTTP_{e.code}"
+                if e.code not in (429, 500, 502, 503, 504) or intento == intentos_modelo:
+                    break
+                await asyncio.sleep(min(2 ** intento, 8))
+            except Exception as e:
+                ultimo = str(e)
+                # Un timeout no se reintenta contra el mismo modelo: se pasa
+                # directo al fallback.
+                if intento == intentos_modelo or _es_timeout(e):
+                    break
+                await asyncio.sleep(min(2 ** intento, 8))
+        if indice < len(modelos) - 1:
+            logger.warning(
+                "[AI] modelo_fallido model=%s error=%s; probando fallback",
+                modelo, ultimo,
             )
-            return mensaje, tokens
-        except urllib_error.HTTPError as e:
-            ultimo = f"HTTP_{e.code}"
-            if e.code not in (429, 500, 502, 503, 504) or intento == intentos:
-                break
-            await asyncio.sleep(min(2 ** intento, 8))
-        except Exception as e:
-            ultimo = str(e)
-            if intento == intentos:
-                break
-            await asyncio.sleep(min(2 ** intento, 8))
     raise ProviderError(ultimo or "ERROR_DESCONOCIDO")
 
 

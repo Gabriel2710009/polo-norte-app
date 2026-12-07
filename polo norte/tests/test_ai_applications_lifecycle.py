@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import discord
 
 from cogs import ai_applications_cog as cog
+from database import entrevistas_db
 from services.ai_applications import lifecycle, retention
 
 CONFIG = {"role_temporal_id": 1352785931131813930, "retention_days": 7}
@@ -46,6 +47,7 @@ class TestCicloRol(Base):
         self.assertEqual(res["rol"], "YA_RETIRADO_POR_FLUJO_APROBADO")
 
     def test_no_aprobado_retira_rol_y_archiva(self):
+        self.session.intento = entrevistas_db.MAX_INTENTOS
         with patch.object(lifecycle.actions, "retirar_rol_temporal",
                           new_callable=AsyncMock, return_value={"status": "SIMULADO"}) as retirar, \
              patch.object(lifecycle.db, "obtener_aplicacion", return_value={"id": 1}), \
@@ -55,6 +57,30 @@ class TestCicloRol(Base):
             ))
         retirar.assert_awaited_once()
         self.assertEqual(res["rol"]["status"], "SIMULADO")
+
+    def test_no_aprobado_con_intentos_restantes_conserva_rol_y_ticket(self):
+        for intento in (1, 2):
+            self.session.intento = intento
+            with patch.object(lifecycle.actions, "retirar_rol_temporal",
+                              new_callable=AsyncMock) as retirar, \
+                 patch.object(lifecycle.db, "archivar_aplicacion") as archivar:
+                res = self._run(lifecycle.al_finalizar_entrevista(
+                    self.session, {"resultado": "NO_APROBADO"}, CONFIG
+                ))
+            retirar.assert_not_awaited()
+            archivar.assert_not_called()
+            self.assertEqual(res["rol"], "CONSERVADO_HASTA_AGOTAR_INTENTOS")
+            self.assertEqual(res["intento"], intento)
+
+    def test_no_aprobado_sin_intento_conocido_se_trata_como_final(self):
+        with patch.object(lifecycle.actions, "retirar_rol_temporal",
+                          new_callable=AsyncMock, return_value={"status": "SIMULADO"}) as retirar, \
+             patch.object(lifecycle.db, "obtener_aplicacion", return_value={"id": 1}), \
+             patch.object(lifecycle.db, "archivar_aplicacion"):
+            self._run(lifecycle.al_finalizar_entrevista(
+                self.session, {"resultado": "NO_APROBADO"}, CONFIG
+            ))
+        retirar.assert_awaited_once()
 
     def test_cancelacion_explicita_retira_rol(self):
         with patch.object(lifecycle.actions, "retirar_rol_temporal",

@@ -9,6 +9,7 @@ import logging
 from datetime import datetime, timezone
 
 from database import ai_applications_db as db
+from database import entrevistas_db
 from services.ai_applications import actions, notifications
 
 logger = logging.getLogger("AIApplicationsLifecycle")
@@ -60,6 +61,22 @@ async def al_finalizar_entrevista(session, resultado, config, bot=None):
             # porque el ID está en `roles_eliminar`. No duplicamos nada.
             _archivar(session, config, "entrevista_aprobada")
             return {"rol": "YA_RETIRADO_POR_FLUJO_APROBADO"}
+        # El rol temporal y el ticket se conservan hasta agotar los intentos:
+        # recién en el último se retira el rol y se archiva la postulación.
+        try:
+            intento = int(getattr(session, "intento", None))
+        except (TypeError, ValueError):
+            intento = entrevistas_db.MAX_INTENTOS
+        if intento < entrevistas_db.MAX_INTENTOS:
+            logger.info(
+                "[AI] entrevista_no_aprobada intento=%s/%s: se conservan rol y ticket",
+                intento, entrevistas_db.MAX_INTENTOS,
+            )
+            return {
+                "rol": "CONSERVADO_HASTA_AGOTAR_INTENTOS",
+                "intento": intento,
+                "max_intentos": entrevistas_db.MAX_INTENTOS,
+            }
         member = None
         if bot is not None:
             guild = bot.get_guild(getattr(session, "guild_id", 0))

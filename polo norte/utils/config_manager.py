@@ -154,6 +154,11 @@ DEFAULT_AI_APPLICATIONS_CONFIG = {
     # nunca se guarda en esta configuración.
     "provider": "nvidia",
     "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    # Si el modelo principal falla (timeout, 5xx, etc.) se prueba en orden.
+    "fallback_models": [
+        "nvidia/nemotron-3.5-bolt-e4b",
+        "nvidia/nemotron-3.5-lightning-30b-a3b",
+    ],
     "nvidia_endpoint": "https://integrate.api.nvidia.com/v1",
     "prompt_version": "ai-apps-chat-v1",
     "request_timeout_seconds": 20,

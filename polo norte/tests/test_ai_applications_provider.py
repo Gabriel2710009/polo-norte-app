@@ -232,5 +232,96 @@ class TestProveedor(unittest.TestCase):
         )
 
 
+    def test_fallback_prueba_modelos_en_orden(self):
+        config = dict(
+            CONFIG,
+            fallback_models=[
+                "nvidia/nemotron-3.5-bolt-e4b",
+                "nvidia/nemotron-3.5-lightning-30b-a3b",
+            ],
+        )
+        modelos = []
+
+        def urlopen(req, timeout=None):
+            modelos.append(json.loads(req.data)["model"])
+            raise Exception("sin red")
+
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake"}, clear=False), \
+             patch("urllib.request.urlopen", side_effect=urlopen), \
+             patch("asyncio.sleep", new_callable=AsyncMock):
+            res = analyze_sync({"mensajes": "x"}, config)
+        self.assertFalse(res["ok"])
+        # max_retries=1: 2 intentos del principal + 1 de cada fallback.
+        self.assertEqual(modelos, [
+            "nvidia/nemotron-3-ultra-550b-a55b",
+            "nvidia/nemotron-3-ultra-550b-a55b",
+            "nvidia/nemotron-3.5-bolt-e4b",
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
+        ])
+
+    def test_fallback_exitoso_devuelve_respuesta(self):
+        datos = {"fields": {k: {"value": None, "evidence": None}
+                            for k in extraction.CAMPOS},
+                 "issues": [], "questions": [],
+                 "security_flags": {"injection": False, "insult": False}}
+        modelos = []
+
+        def urlopen(req, timeout=None):
+            modelo = json.loads(req.data)["model"]
+            modelos.append(modelo)
+            if modelo == "nvidia/nemotron-3-ultra-550b-a55b":
+                raise Exception("sin red")
+            return _respuesta(json.dumps(datos))
+
+        config = dict(CONFIG, fallback_models=["nvidia/nemotron-3.5-bolt-e4b"])
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake"}, clear=False), \
+             patch("urllib.request.urlopen", side_effect=urlopen), \
+             patch("asyncio.sleep", new_callable=AsyncMock):
+            res = analyze_sync({"mensajes": "x"}, config)
+        self.assertTrue(res["ok"], res["error"])
+        self.assertEqual(modelos[-1], "nvidia/nemotron-3.5-bolt-e4b")
+
+    def test_timeout_pasa_directo_al_fallback(self):
+        config = dict(
+            CONFIG, max_retries=4,
+            fallback_models=["nvidia/nemotron-3.5-bolt-e4b"],
+        )
+        modelos = []
+
+        def urlopen(req, timeout=None):
+            modelos.append(json.loads(req.data)["model"])
+            raise TimeoutError("The read operation timed out")
+
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake"}, clear=False), \
+             patch("urllib.request.urlopen", side_effect=urlopen), \
+             patch("asyncio.sleep", new_callable=AsyncMock):
+            res = analyze_sync({"mensajes": "x"}, config)
+        self.assertFalse(res["ok"])
+        self.assertEqual(modelos, [
+            "nvidia/nemotron-3-ultra-550b-a55b",
+            "nvidia/nemotron-3.5-bolt-e4b",
+        ])
+
+    def test_fallback_no_repite_modelos(self):
+        config = dict(
+            CONFIG, max_retries=0,
+            fallback_models=["nvidia/nemotron-3-ultra-550b-a55b",
+                             "nvidia/nemotron-3.5-bolt-e4b"],
+        )
+        modelos = []
+
+        def urlopen(req, timeout=None):
+            modelos.append(json.loads(req.data)["model"])
+            raise Exception("sin red")
+
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake"}, clear=False), \
+             patch("urllib.request.urlopen", side_effect=urlopen):
+            analyze_sync({"mensajes": "x"}, config)
+        self.assertEqual(modelos, [
+            "nvidia/nemotron-3-ultra-550b-a55b",
+            "nvidia/nemotron-3.5-bolt-e4b",
+        ])
+
+
 if __name__ == "__main__":
     unittest.main()

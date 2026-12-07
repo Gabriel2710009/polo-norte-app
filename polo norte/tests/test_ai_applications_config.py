@@ -16,6 +16,10 @@ class TestDefaults(unittest.TestCase):
         self.assertTrue(c["enabled"])
         self.assertEqual(c["mode"], "live")
         self.assertEqual(c["model"], "nvidia/nemotron-3-ultra-550b-a55b")
+        self.assertEqual(c["fallback_models"], [
+            "nvidia/nemotron-3.5-bolt-e4b",
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
+        ])
         self.assertTrue(c["thinking_enabled"])
         self.assertEqual(c["max_output_tokens"], 2000)
         self.assertEqual(c["max_retries"], 4)
