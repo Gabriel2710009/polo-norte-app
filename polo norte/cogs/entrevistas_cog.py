@@ -2,6 +2,8 @@ import os
 import json
 import asyncio
 import logging
+import re
+import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -17,6 +19,13 @@ from services import aprobar as aprobar_module
 logger = logging.getLogger("EntrevistasCog")
 
 ROL_AUTORIZADO_ID = 1307612928211554386
+
+# Canal de espera: si un postulante escribe sin mencionar a nadie, se avisa al
+# rol de entrevistador para que la solicitud no quede sin respuesta.
+CANAL_ESPERA_ENTREVISTA_ID = 1381196984324456458
+AVISO_ENTREVISTA_COOLDOWN = 300
+_ULTIMO_AVISO_ENTREVISTA = {}
+_MENCION_RE = re.compile(r"<@[!&]?\d+>")
 
 EMOJIS = {
     "BIEN": "<:bien:1414589831983661198>",
@@ -2691,6 +2700,44 @@ def _iniciar_cleanup_task():
         logger.info("[ENTREVISTA] Task de limpieza de modales iniciado")
 
 
+async def _avisar_entrevistador(message):
+    """Avisa al rol de entrevistador si un postulante escribe sin mencionar."""
+    canal = getattr(message, "channel", None)
+    if getattr(canal, "id", None) != CANAL_ESPERA_ENTREVISTA_ID:
+        return
+    autor = getattr(message, "author", None)
+    if autor is None or getattr(autor, "bot", False):
+        return
+    if not isinstance(autor, discord.Member):
+        return
+    try:
+        from cogs import blacklist_cog
+    except Exception as e:
+        logger.debug("[ENTREVISTA] No se pudo verificar staff: %s", e)
+        return
+    if blacklist_cog._es_staff(autor):
+        return
+    contenido = getattr(message, "content", "") or ""
+    if (getattr(message, "mentions", None)
+            or getattr(message, "role_mentions", None)
+            or _MENCION_RE.search(contenido)):
+        return
+    ahora = time.time()
+    if ahora - _ULTIMO_AVISO_ENTREVISTA.get(autor.id, 0) < AVISO_ENTREVISTA_COOLDOWN:
+        return
+    _ULTIMO_AVISO_ENTREVISTA[autor.id] = ahora
+    try:
+        await message.reply(f"<@&{ROL_AUTORIZADO_ID}>")
+    except Exception as e:
+        _ULTIMO_AVISO_ENTREVISTA.pop(autor.id, None)
+        logger.warning("[ENTREVISTA] No se pudo avisar al entrevistador: %s", e)
+        return
+    logger.info(
+        "[ENTREVISTA] Aviso de espera enviado: user=%s canal=%s",
+        autor.id, canal.id,
+    )
+
+
 async def setup(bot):
     entrevistas_db.init()
     _load_config()
@@ -2728,6 +2775,14 @@ async def setup(bot):
     bot.tree.add_command(entrevista_estado)
     bot.tree.add_command(entrevista_diagnostico)
     bot.tree.add_command(config_postulacion)
+
+    async def on_message(message):
+        await _avisar_entrevistador(message)
+
+    bot.add_listener(on_message, "on_message")
+    logger.info(
+        "Aviso de entrevistador activo en el canal %s", CANAL_ESPERA_ENTREVISTA_ID
+    )
     logger.info("Comandos /config_preguntas, /config_postulacion, /preguntas, /recuperar_entrevista, /entrevista_estado y /entrevista_diagnostico registrados")
 
 
