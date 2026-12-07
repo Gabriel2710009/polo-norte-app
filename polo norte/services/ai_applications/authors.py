@@ -68,9 +68,13 @@ _NEGACION_ORDEN = re.compile(
 )
 
 
+def hay_negacion(texto):
+    return bool(_NEGACION_ORDEN.search(texto or ""))
+
+
 def _es_orden(texto, patron):
     texto = texto or ""
-    if "?" in texto or _NEGACION_ORDEN.search(texto):
+    if "?" in texto or hay_negacion(texto):
         return False
     return bool(patron.search(texto))
 

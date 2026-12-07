@@ -202,7 +202,7 @@ async def chat(payload, config, system_prompt):
         reply = data.get("reply") if isinstance(data, dict) else None
         if not isinstance(reply, str) or not reply.strip():
             raise ProviderError("REPLY_VACIO")
-        return {"ok": True, "reply": reply.strip(), "error": None}
+        return {"ok": True, "reply": reply.strip(), "data": data, "error": None}
     except Exception as e:
         logger.warning("[AI] chat_no_disponible error=%s", e)
         return {"ok": False, "reply": None, "error": str(e)}

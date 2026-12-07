@@ -313,6 +313,72 @@ class TestActivacionYDerivacion(Base):
             self._procesar(mensaje, es_staff=True)
         aprobar.assert_not_awaited()
 
+    def test_staff_archivado_sigue_recibiendo_chat(self):
+        app = dict(APP, state="ARCHIVADO")
+        mensaje = self._mensaje(
+            self._autor(444, manage_roles=True), mencion=True, contenido="hola"
+        )
+        with patch.object(observer, "_app_del_canal", return_value=app):
+            self._procesar(mensaje, es_staff=True)
+        self.assertEqual(len(self.respuestas), 1)
+
+    def _chat(self, contenido, accion, cita=None):
+        observer._config = dict(observer._config, analysis_enabled=True)
+        mensaje = self._mensaje(
+            self._autor(444, manage_roles=True), mencion=True, contenido=contenido
+        )
+        chat = AsyncMock(return_value={
+            "ok": True, "reply": "ok", "error": None,
+            "data": {"staff_action": {
+                "name": accion, "motivo": None, "cita": cita or contenido,
+            }},
+        })
+        return mensaje, chat
+
+    def test_modelo_propone_rechazo_y_pide_confirmacion(self):
+        mensaje, chat = self._chat("mandalo a volar", "rechazar")
+        with patch.object(observer.provider, "disponible", return_value=True), \
+             patch.object(observer.provider, "chat", new=chat), \
+             patch.object(observer.lifecycle, "al_rechazar_por_staff",
+                          new_callable=AsyncMock) as rechazar:
+            self._procesar(mensaje, es_staff=True)
+        rechazar.assert_not_awaited()
+        self.assertIn("rechaza la postulación", self.respuestas[0]["texto"])
+
+    def test_modelo_propone_aprobar_y_ejecuta(self):
+        mensaje, chat = self._chat("dale luz verde al pibe", "aprobar")
+        with patch.object(observer.provider, "disponible", return_value=True), \
+             patch.object(observer.provider, "chat", new=chat), \
+             patch.object(observer, "_config",
+                          dict(observer._config, mode="live",
+                               actions_enabled=True)), \
+             patch.object(observer.pipeline, "_aprobar_escrito",
+                          new_callable=AsyncMock,
+                          return_value={"verdict": "APPROVED"}) as aprobar:
+            self._procesar(mensaje, es_staff=True)
+        aprobar.assert_awaited_once()
+
+    def test_propuesta_del_modelo_ignorada_si_es_pregunta(self):
+        mensaje, chat = self._chat("¿lo rechazo?", "rechazar", cita="lo rechazo")
+        with patch.object(observer.provider, "disponible", return_value=True), \
+             patch.object(observer.provider, "chat", new=chat), \
+             patch.object(observer.lifecycle, "al_rechazar_por_staff",
+                          new_callable=AsyncMock) as rechazar:
+            self._procesar(mensaje, es_staff=True)
+        rechazar.assert_not_awaited()
+        self.assertNotIn("rechaza la postulación", self.respuestas[0]["texto"])
+
+    def test_propuesta_del_modelo_ignorada_sin_cita_real(self):
+        mensaje, chat = self._chat(
+            "hola que tal", "blacklist", cita="ponelo en blacklist"
+        )
+        with patch.object(observer.provider, "disponible", return_value=True), \
+             patch.object(observer.provider, "chat", new=chat), \
+             patch("cogs.blacklist_cog.aplicar_blacklist",
+                   new_callable=AsyncMock) as aplicar:
+            self._procesar(mensaje, es_staff=True)
+        aplicar.assert_not_awaited()
+
     def test_staff_ordena_blacklist_y_se_aplica(self):
         autor = self._autor(444, manage_roles=True)
         mensaje = self._mensaje(
@@ -339,6 +405,9 @@ class TestActivacionYDerivacion(Base):
         self.assertEqual(args[3], POSTULANTE)
         self.assertEqual(args[5], "scam")
         self.assertEqual(args[6], "lolete perez")
+        self.assertTrue(any(
+            "registro quedó aplicado" in r["texto"] for r in self.respuestas
+        ))
 
     def test_staff_ordena_rechazar_y_se_ejecuta(self):
         mensaje = self._mensaje(
@@ -355,6 +424,29 @@ class TestActivacionYDerivacion(Base):
         self.assertEqual(
             self.respuestas[0]["texto"], observer.messages.compose_rejection()
         )
+        self.assertTrue(any(
+            "postulación quedó cerrada" in r["texto"] for r in self.respuestas
+        ))
+
+    def test_reanudar_deshace_archivado(self):
+        app = {"id": 1, "state": "ARCHIVADO", "channel_id": "5001"}
+        actualizar = Mock()
+        with patch.object(observer.ai_applications_db, "actualizar_aplicacion",
+                          actualizar), \
+             patch.object(observer.ai_applications_db, "listar_incidentes",
+                          return_value=[]), \
+             patch.object(observer.ai_applications_db, "registrar_accion"), \
+             patch.object(observer.notifications, "enviar_mensaje_ticket",
+                          AsyncMock()), \
+             patch.object(observer.notifications, "notificar_logs", AsyncMock()):
+            ok = self._run(observer.reanudar_ticket(
+                app, 333, None, canal=Mock()
+            ))
+        self.assertTrue(ok)
+        kwargs = actualizar.call_args.kwargs
+        self.assertEqual(kwargs["state"], "OBSERVANDO")
+        self.assertIsNone(kwargs["archived_at"])
+        self.assertIsNone(kwargs["purge_after"])
 
     def test_admin_puede_reanudar_escribiendo_al_bot(self):
         mensaje = self._mensaje(

@@ -179,6 +179,7 @@ class TestProveedor(unittest.TestCase):
             res = asyncio.run(provider.chat({"mensaje": "hola"}, CONFIG, "sys"))
         self.assertTrue(res["ok"], res["error"])
         self.assertEqual(res["reply"], "Todo bien, acá ando.")
+        self.assertEqual(res["data"]["reply"], "Todo bien, acá ando.")
 
     def test_chat_reply_vacio_es_error(self):
         with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake-key"}, clear=False), \

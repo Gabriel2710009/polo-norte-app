@@ -543,7 +543,7 @@ async def reanudar_ticket(app, autor_id, message, canal=None, confirmado=True,
     """Reactiva la IA de un ticket. Solo lo llama un administrador real."""
     if not confirmado or app is None:
         return False
-    if app.get("state") not in ("BLOQUEADO", "HUMAN_REVIEW", "PAUSADO"):
+    if app.get("state") not in ("BLOQUEADO", "HUMAN_REVIEW", "PAUSADO", "ARCHIVADO"):
         return False
     mensaje_id = (
         mensaje_id
@@ -551,11 +551,15 @@ async def reanudar_ticket(app, autor_id, message, canal=None, confirmado=True,
         else (getattr(message, "id", None) if message is not None else None)
     )
     try:
-        ai_applications_db.actualizar_aplicacion(
-            app["id"], state="OBSERVANDO", verdict=None,
+        cambios = dict(
+            state="OBSERVANDO", verdict=None,
             blocked_at=None, blocked_reason=None,
             blocked_by=str(autor_id) if autor_id else None,
         )
+        if app.get("state") == "ARCHIVADO":
+            # Deshace el archivado: sin purge_after la fila no se purga.
+            cambios.update(archived_at=None, purge_after=None)
+        ai_applications_db.actualizar_aplicacion(app["id"], **cambios)
         for inc in ai_applications_db.listar_incidentes(
             app["id"], solo_abiertos=True
         ):
@@ -772,6 +776,12 @@ async def _blacklist_por_staff(app, message, contenido):
         "[AI] blacklist_staff app=%s autor=%s creado=%s",
         app["id"], getattr(staff, "id", None), resultado.get("creado"),
     )
+    await _confirmar_staff(
+        app, message,
+        "✅ Hecho: el registro quedó aplicado." if resultado.get("creado")
+        else "ℹ️ Ese usuario ya figuraba registrado.",
+        "blacklist",
+    )
     return {"verdict": app.get("verdict"), "blacklist": resultado}
 
 
@@ -800,17 +810,82 @@ async def _rechazar_por_staff(app, message):
         logger.warning("[AI] rechazo_staff_error app=%s error=%s", app.get("id"), e)
         return None
     logger.info("[AI] rechazo_staff app=%s salida=%s", app["id"], salida)
+    await _confirmar_staff(
+        app, message, "✅ Hecho: la postulación quedó cerrada.", "rechazo"
+    )
     return {"verdict": "RECHAZADO_STAFF", "lifecycle": salida}
+
+
+_ACCIONES_STAFF = {"aprobar", "rechazar", "blacklist"}
+
+
+def _propuesta_accion(data, contenido):
+    """Orden que propuso el modelo, con cita literal y sin preguntas."""
+    if not isinstance(data, dict):
+        return None
+    item = data.get("staff_action")
+    if not isinstance(item, dict):
+        return None
+    nombre = str(item.get("name") or "ninguna")
+    if nombre not in _ACCIONES_STAFF:
+        return None
+    if "?" in (contenido or "") or authors.hay_negacion(contenido):
+        return None
+    cita = str(item.get("cita") or "")
+    if not cita or not pipeline._coincide(cita, contenido):
+        return None
+    return nombre, item.get("motivo")
+
+
+async def _confirmar_staff(app, message, texto, clave):
+    """Acuse visible de una acción ordenada por staff (sin datos internos)."""
+    try:
+        return await notifications.enviar_mensaje_ticket(
+            app["id"], getattr(message, "channel", None), _config, texto,
+            "ANSWER", referencia=f"confirmacion:{clave}:{getattr(message, 'id', 0)}",
+            reply_to=getattr(message, "id", None), bot=_bot,
+        )
+    except Exception as e:
+        logger.warning(
+            "[AI] confirmacion_staff_error app=%s clave=%s error=%s",
+            app.get("id"), clave, e,
+        )
+        return None
+
+
+async def _pedir_confirmacion_staff(app, message, nombre):
+    """Para acciones irreversibles: el staff confirma con palabras explícitas."""
+    orden = "rechaza la postulación" if nombre == "rechazar" else "blacklist"
+    que = ("rechazar la postulación" if nombre == "rechazar"
+           else "aplicar la blacklist")
+    texto = (
+        f"Entendí que querés {que}. Para confirmarlo, escribí explícitamente: "
+        f"\"{orden}\"."
+    )
+    ok, _ = messages.validar_mensaje(texto, "ANSWER", _config)
+    if not ok:
+        return None
+    try:
+        return await notifications.enviar_mensaje_ticket(
+            app["id"], getattr(message, "channel", None), _config, texto,
+            "ANSWER", referencia=f"confirmar:{nombre}:{getattr(message, 'id', 0)}",
+            reply_to=getattr(message, "id", None), bot=_bot,
+        )
+    except Exception as e:
+        logger.warning("[AI] confirmacion_staff_error app=%s error=%s", app.get("id"), e)
+        return None
 
 
 async def _responder_mencion(app, message):
     """Respuesta puntual a un tercero que mencionó al bot. No toca el estado."""
     contenido = (getattr(message, "content", "") or "").strip()
     estado = app.get("state")
-    if not contenido or estado in ("BLOQUEADO", "ARCHIVADO"):
+    if not contenido or estado == "BLOQUEADO":
         return None
     autor = getattr(message, "author", None)
     staff = authors.es_staff(autor) if autor is not None else False
+    if estado == "ARCHIVADO" and not staff:
+        return None
     if staff and authors.es_orden_de_blacklist(contenido):
         salida = await _blacklist_por_staff(app, message, contenido)
         if salida is not None:
@@ -870,6 +945,30 @@ async def _responder_mencion(app, message):
             conversation.SYSTEM_CHAT_PROMPT,
         )
         if respuesta.get("ok"):
+            propuesta = (
+                _propuesta_accion(respuesta.get("data"), contenido)
+                if staff else None
+            )
+            if propuesta:
+                nombre_accion, _ = propuesta
+                if nombre_accion == "aprobar":
+                    salida = await _aprobar_por_staff(app, message)
+                    if salida is not None:
+                        return salida
+                else:
+                    # Rechazo y blacklist son irreversibles: el staff confirma
+                    # con palabras explícitas antes de ejecutar.
+                    confirmacion = await _pedir_confirmacion_staff(
+                        app, message, nombre_accion
+                    )
+                    if confirmacion is not None:
+                        logger.info(
+                            "[AI] accion_staff_propuesta app=%s accion=%s",
+                            app.get("id"), nombre_accion,
+                        )
+                        return {"status": "CONFIRMACION_PEDIDA",
+                                "accion": nombre_accion,
+                                "mensaje": confirmacion}
             candidato = respuesta["reply"]
             ok, razon = messages.validar_mensaje(candidato, "ANSWER", _config)
             if ok:
