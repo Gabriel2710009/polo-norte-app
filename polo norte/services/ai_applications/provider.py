@@ -77,16 +77,23 @@ def _es_timeout(error):
     return isinstance(error, TimeoutError) or "timed out" in str(error).lower()
 
 
-def _modelos(config):
-    """Modelo principal primero y luego los fallbacks, sin repetir."""
+def _modelo_para(dificultad, config):
+    """Modelo según la dificultad de la tarea; cae al principal si no hay ruta."""
+    ruta = config.get("model_routing") or {}
+    return ruta.get(dificultad) or config.get("model")
+
+
+def _modelos(config, dificultad="dificil"):
+    """Modelo enrutado primero y luego los fallbacks, sin repetir."""
+    principal = _modelo_para(dificultad, config)
     modelos = []
-    for modelo in [config.get("model")] + list(config.get("fallback_models") or []):
+    for modelo in [principal] + list(config.get("fallback_models") or []):
         if modelo and modelo not in modelos:
             modelos.append(modelo)
     return modelos
 
 
-async def _completar(cuerpo, config):
+async def _completar(cuerpo, config, dificultad="dificil"):
     """POST al endpoint con reintentos y fallback de modelos. Devuelve (mensaje, tokens)."""
     url = f"{str(config['nvidia_endpoint']).rstrip('/')}/chat/completions"
     cabeceras = {
@@ -96,7 +103,7 @@ async def _completar(cuerpo, config):
     intentos = max(0, int(config.get("max_retries", 2)))
     timeout = float(config.get("request_timeout_seconds", 20))
     ultimo = None
-    modelos = _modelos(config)
+    modelos = _modelos(config, dificultad)
     for indice, modelo in enumerate(modelos):
         cuerpo["model"] = modelo
         datos = json.dumps(cuerpo, ensure_ascii=False).encode("utf-8")
@@ -185,7 +192,7 @@ async def analyze(payload, config, system_prompt=None, tools=None):
         if tools:
             cuerpo["tools"] = tools
             cuerpo["tool_choice"] = "auto"
-        mensaje, _ = await _completar(cuerpo, config)
+        mensaje, _ = await _completar(cuerpo, config, dificultad="dificil")
 
         nativos = mensaje.get("tool_calls") or []
         if nativos:
@@ -229,6 +236,7 @@ async def chat(payload, config, system_prompt):
                 },
             },
             config,
+            dificultad="facil",
         )
         data = _extraer_json(_normalizar_contenido(mensaje))
         reply = data.get("reply") if isinstance(data, dict) else None
@@ -262,6 +270,7 @@ async def continuar(mensajes, config):
                 },
             },
             config,
+            dificultad="media",
         )
         contenido = _normalizar_contenido(mensaje)
         data = _extraer_json(contenido)

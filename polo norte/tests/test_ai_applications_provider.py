@@ -22,6 +22,15 @@ CONFIG = {
     "daily_call_budget": 5,
 }
 
+ROUTED = dict(
+    CONFIG,
+    model_routing={
+        "dificil": "nvidia/nemotron-3-ultra-550b-a55b",
+        "media": "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "facil": "nvidia/nemotron-3.5-bolt-e4b",
+    },
+)
+
 
 class _FakeResponse:
     def __init__(self, cuerpo):
@@ -320,6 +329,82 @@ class TestProveedor(unittest.TestCase):
         self.assertEqual(modelos, [
             "nvidia/nemotron-3-ultra-550b-a55b",
             "nvidia/nemotron-3.5-bolt-e4b",
+        ])
+
+
+    def test_router_elige_modelo_por_dificultad(self):
+        self.assertEqual(
+            provider._modelo_para("dificil", ROUTED),
+            "nvidia/nemotron-3-ultra-550b-a55b",
+        )
+        self.assertEqual(
+            provider._modelo_para("media", ROUTED),
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
+        )
+        self.assertEqual(
+            provider._modelo_para("facil", ROUTED),
+            "nvidia/nemotron-3.5-bolt-e4b",
+        )
+        # Sin ruta para esa dificultad cae al modelo principal.
+        self.assertEqual(
+            provider._modelo_para("desconocida", ROUTED),
+            "nvidia/nemotron-3-ultra-550b-a55b",
+        )
+        # Sin enrutador configurado se conserva el comportamiento anterior.
+        self.assertEqual(provider._modelo_para("dificil", CONFIG), CONFIG["model"])
+
+    def _modelos_usados(self, llamada):
+        modelos = []
+
+        def urlopen(req, timeout=None):
+            modelos.append(json.loads(req.data)["model"])
+            return _respuesta('{"reply": "ok"}')
+
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake"}, clear=False), \
+             patch("urllib.request.urlopen", side_effect=urlopen):
+            llamada()
+        return modelos
+
+    def test_analyze_usa_modelo_dificil(self):
+        modelos = self._modelos_usados(
+            lambda: analyze_sync({"mensajes": "x"}, ROUTED)
+        )
+        self.assertEqual(modelos[-1], "nvidia/nemotron-3-ultra-550b-a55b")
+
+    def test_continuar_usa_modelo_medio(self):
+        modelos = self._modelos_usados(
+            lambda: asyncio.run(provider.continuar(
+                [{"role": "user", "content": "x"}], ROUTED
+            ))
+        )
+        self.assertEqual(modelos[-1], "nvidia/nemotron-3.5-lightning-30b-a3b")
+
+    def test_chat_usa_modelo_facil(self):
+        modelos = self._modelos_usados(
+            lambda: asyncio.run(provider.chat({"mensaje": "hola"}, ROUTED, "sys"))
+        )
+        self.assertEqual(modelos[-1], "nvidia/nemotron-3.5-bolt-e4b")
+
+    def test_fallback_no_repite_modelo_enrutado(self):
+        config = dict(
+            ROUTED,
+            max_retries=0,
+            fallback_models=["nvidia/nemotron-3.5-bolt-e4b",
+                             "nvidia/nemotron-3.5-lightning-30b-a3b"],
+        )
+        modelos = []
+
+        def urlopen(req, timeout=None):
+            modelos.append(json.loads(req.data)["model"])
+            raise Exception("sin red")
+
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake"}, clear=False), \
+             patch("urllib.request.urlopen", side_effect=urlopen):
+            asyncio.run(provider.chat({"mensaje": "hola"}, config, "sys"))
+        # Chat enruta a bolt: no se repite y sigue lightning.
+        self.assertEqual(modelos, [
+            "nvidia/nemotron-3.5-bolt-e4b",
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
         ])
 
 

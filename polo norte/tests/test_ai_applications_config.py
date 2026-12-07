@@ -20,6 +20,11 @@ class TestDefaults(unittest.TestCase):
             "nvidia/nemotron-3.5-bolt-e4b",
             "nvidia/nemotron-3.5-lightning-30b-a3b",
         ])
+        self.assertEqual(c["model_routing"], {
+            "dificil": "nvidia/nemotron-3-ultra-550b-a55b",
+            "media": "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "facil": "nvidia/nemotron-3.5-bolt-e4b",
+        })
         self.assertTrue(c["thinking_enabled"])
         self.assertEqual(c["max_output_tokens"], 2000)
         self.assertEqual(c["max_retries"], 4)

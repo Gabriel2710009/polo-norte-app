@@ -154,6 +154,12 @@ DEFAULT_AI_APPLICATIONS_CONFIG = {
     # nunca se guarda en esta configuración.
     "provider": "nvidia",
     "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    # Enrutador por dificultad de tarea: análisis completo, seguimiento y chat.
+    "model_routing": {
+        "dificil": "nvidia/nemotron-3-ultra-550b-a55b",
+        "media": "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "facil": "nvidia/nemotron-3.5-bolt-e4b",
+    },
     # Si el modelo principal falla (timeout, 5xx, etc.) se prueba en orden.
     "fallback_models": [
         "nvidia/nemotron-3.5-bolt-e4b",
