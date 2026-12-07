@@ -559,7 +559,9 @@ async def reanudar_ticket(app, autor_id, message, canal=None, confirmado=True,
         )
         if app.get("state") == "ARCHIVADO":
             # Deshace el archivado: sin purge_after la fila no se purga.
-            cambios.update(archived_at=None, purge_after=None)
+            # Reabrir un ciclo cerrado invalida su etapa: una aprobación
+            # anterior no sobrevive a un rechazo y posterior reanudación.
+            cambios.update(archived_at=None, purge_after=None, stage=None)
         ai_applications_db.actualizar_aplicacion(app["id"], **cambios)
         for inc in ai_applications_db.listar_incidentes(
             app["id"], solo_abiertos=True
@@ -702,6 +704,54 @@ def _contexto_ticket(app, guild=None):
     return contexto
 
 
+def _invalidar_etapa_escrita(app, motivo):
+    """Una acción posterior invalida la aprobación previa.
+
+    `stage` es el estado vigente, no un historial: si el ticket se reabre o el
+    usuario entra en blacklist, dejar `ESCRITO_APROBADO` haría que el bot
+    afirme algo que ya no rige. El historial queda en los logs y acciones.
+    """
+    if app.get("stage") != "ESCRITO_APROBADO":
+        return False
+    try:
+        ai_applications_db.actualizar_aplicacion(app["id"], stage=None)
+    except Exception as e:
+        logger.warning(
+            "[AI] no_se_pudo_invalidar_etapa app=%s motivo=%s error=%s",
+            app.get("id"), motivo, e,
+        )
+        return False
+    app["stage"] = None
+    logger.info(
+        "[AI] etapa_escrita_invalidada app=%s motivo=%s", app.get("id"), motivo
+    )
+    return True
+
+
+async def _informar_ya_aprobada(app, message):
+    """La etapa ya estaba aprobada: se informa sin repetir rol ni mensaje."""
+    texto = (
+        "La etapa escrita ya estaba aprobada; no hace falta repetir el rol "
+        "ni el mensaje de resultado."
+    )
+    ok, _ = messages.validar_mensaje(
+        texto, "RESULT_APPROVED", _config, aprobacion_validada=True
+    )
+    if not ok:
+        return None
+    try:
+        return await notifications.enviar_mensaje_ticket(
+            app["id"], getattr(message, "channel", None), _config, texto,
+            "RESULT_APPROVED", True,
+            referencia=f"ya-aprobada:{getattr(message, 'id', 0)}",
+            reply_to=getattr(message, "id", None), bot=_bot,
+        )
+    except Exception as e:
+        logger.warning("[AI] aviso_ya_aprobada_error app=%s error=%s",
+                       app.get("id"), e)
+        return None
+
+
 async def _aprobar_por_staff(app, message):
     """Un entrevistador ordenó aprobar la etapa escrita: se ejecuta ya.
 
@@ -712,8 +762,23 @@ async def _aprobar_por_staff(app, message):
     estado = app.get("state")
     if estado in ("BLOQUEADO", "ARCHIVADO", "PAUSADO"):
         return None
+    # La blacklist vigente manda sobre cualquier aprobación previa: no se
+    # aprueba (ni se informa "ya aprobada") a alguien registrado.
+    campos = ai_applications_db.obtener_campos(app["id"])
+    encontrado, _ = pipeline._verificar_blacklist(app, campos)
+    if encontrado:
+        await _confirmar_staff(
+            app, message,
+            "⚠️ No aprobé: el usuario figura en blacklist.",
+            "aprobar_blacklist",
+        )
+        logger.info(
+            "[AI] aprobacion_omitida_blacklist app=%s", app.get("id")
+        )
+        return {"status": "BLACKLIST"}
     if app.get("stage") == "ESCRITO_APROBADO":
-        return None
+        await _informar_ya_aprobada(app, message)
+        return {"status": "YA_APROBADA"}
     if not _config.get("actions_enabled", False) or \
             str(_config.get("mode", "live")).lower() != "live":
         return None
@@ -822,6 +887,7 @@ async def _blacklist_por_staff(app, message, contenido):
         "[AI] blacklist_staff app=%s autor=%s creado=%s",
         app["id"], getattr(staff, "id", None), resultado.get("creado"),
     )
+    _invalidar_etapa_escrita(app, "blacklist")
     await _confirmar_staff(
         app, message,
         "✅ Hecho: el registro quedó aplicado." if resultado.get("creado")
@@ -829,6 +895,47 @@ async def _blacklist_por_staff(app, message, contenido):
         "blacklist",
     )
     return {"verdict": app.get("verdict"), "blacklist": resultado}
+
+
+async def _desblacklistear_por_staff(app, message, contenido):
+    """El entrevistador ordenó sacar al usuario de la blacklist."""
+    if not _config.get("actions_enabled", False) or \
+            str(_config.get("mode", "live")).lower() != "live":
+        return None
+    uid = str(app.get("user_id") or "")
+    guild = getattr(getattr(message, "channel", None), "guild", None)
+    staff = getattr(message, "author", None)
+    if not uid or guild is None or staff is None:
+        return None
+    member = guild.get_member(int(uid))
+    try:
+        from cogs import blacklist_cog
+    except Exception:
+        return None
+    try:
+        resultado = await blacklist_cog.quitar_blacklist(
+            _bot, guild, staff, uid, member
+        )
+    except Exception as e:
+        _state["errors"] += 1
+        logger.warning("[AI] unblacklist_staff_error app=%s error=%s",
+                       app.get("id"), e)
+        return None
+    retirado = resultado.get("eliminado") or resultado.get("tenia_rol")
+    await _confirmar_staff(
+        app, message,
+        "✅ Hecho: el registro quedó retirado." if retirado
+        else "ℹ️ Ese usuario no estaba en la blacklist.",
+        "unblacklist",
+    )
+    logger.info("[AI] unblacklist_staff app=%s autor=%s retirado=%s",
+                app["id"], getattr(staff, "id", None), retirado)
+    return {
+        "verdict": app.get("verdict"),
+        "unblacklist": {
+            k: resultado.get(k) for k in ("eliminado", "tenia_rol", "rol_ok")
+        },
+    }
 
 
 async def _rechazar_por_staff(app, message):
@@ -891,6 +998,17 @@ async def _resolver_pendiente(app, message, staff, contenido):
     if time.time() > pendiente.get("expira", 0):
         _confirmaciones_pendientes.pop(canal_id, None)
         return _CONTINUAR
+    if pendiente.get("accion") == "blacklist" and \
+            authors.es_orden_de_desblacklist(contenido):
+        _confirmaciones_pendientes.pop(canal_id, None)
+        salida = await _desblacklistear_por_staff(app, message, contenido)
+        if salida is None:
+            await _confirmar_staff(
+                app, message,
+                "⚠️ No pude ejecutar la acción; revisá los logs.",
+                "accion_fallida",
+            )
+        return salida
     patron = _CONFIRMAR.get(pendiente.get("accion"))
     if patron and patron.search(contenido or ""):
         _confirmaciones_pendientes.pop(canal_id, None)
@@ -929,6 +1047,12 @@ def _propuesta_accion(data, contenido):
     if not cita or not pipeline._coincide(cita, contenido):
         return None
     return nombre, item.get("motivo")
+
+
+async def _no_pude(app, message, texto, clave):
+    """Una orden no se ejecutó: se dice, nunca se finge que sí."""
+    await _confirmar_staff(app, message, texto, clave)
+    return {"status": "NO_EJECUTADO", "motivo": clave}
 
 
 async def _confirmar_staff(app, message, texto, clave):
@@ -976,6 +1100,24 @@ async def _pedir_confirmacion_staff(app, message, nombre):
     return enviado
 
 
+async def _con_typing(canal, coro_factory):
+    """Muestra "está escribiendo" mientras corre la llamada al modelo."""
+    typing = getattr(canal, "typing", None) if canal is not None else None
+    if not callable(typing):
+        return await coro_factory()
+    contexto = typing()
+    if not callable(getattr(contexto, "__aenter__", None)):
+        return await coro_factory()
+    try:
+        await contexto.__aenter__()
+    except (AttributeError, TypeError):
+        return await coro_factory()
+    try:
+        return await coro_factory()
+    finally:
+        await contexto.__aexit__(None, None, None)
+
+
 async def _responder_mencion(app, message):
     """Respuesta puntual a un tercero que mencionó al bot. No toca el estado."""
     contenido = (getattr(message, "content", "") or "").strip()
@@ -989,18 +1131,34 @@ async def _responder_mencion(app, message):
     pendiente = await _resolver_pendiente(app, message, staff, contenido)
     if pendiente is not _CONTINUAR:
         return pendiente
-    if staff and authors.es_orden_de_blacklist(contenido):
+    if staff and authors.es_orden_de_desblacklist(contenido):
+        salida = await _desblacklistear_por_staff(app, message, contenido)
+        if salida is not None:
+            return salida
+        return await _no_pude(app, message,
+                              "⚠️ No pude retirar la blacklist; revisá los logs.",
+                              "unblacklist_fallido")
+    elif staff and authors.es_orden_de_blacklist(contenido):
         salida = await _blacklist_por_staff(app, message, contenido)
         if salida is not None:
             return salida
+        return await _no_pude(app, message,
+                              "⚠️ No pude aplicar la blacklist; revisá los logs.",
+                              "blacklist_fallido")
     elif staff and authors.es_orden_de_rechazo(contenido):
         salida = await _rechazar_por_staff(app, message)
         if salida is not None:
             return salida
+        return await _no_pude(app, message,
+                              "⚠️ No pude rechazar la postulación; revisá el estado o los logs.",
+                              "rechazo_fallido")
     elif staff and authors.es_orden_de_aprobacion(contenido):
         salida = await _aprobar_por_staff(app, message)
         if salida is not None:
             return salida
+        return await _no_pude(app, message,
+                              "⚠️ No pude aprobar la etapa escrita (¿ya está aprobada o el ticket está cerrado?). Revisá el estado.",
+                              "aprobar_fallido")
     if estado in ("HUMAN_REVIEW", "PAUSADO") and not staff:
         # Derivado: el postulante y los terceros quedan en pausa hasta que un
         # encargado reanude. El staff sigue recibiendo respuestas.
@@ -1035,19 +1193,21 @@ async def _responder_mencion(app, message):
             contexto=contexto,
         )
     elif _config.get("analysis_enabled", False) and provider.disponible(_config):
-        respuesta = await provider.chat(
-            {
-                "interlocutor": {
-                    "nombre": nombre,
-                    "es_staff": staff,
-                    "es_postulante": False,
-                    "categoria": "STAFF" if staff else "TERCERO",
-                },
-                "contexto": contexto_chat,
-                "mensaje": contenido[:1500],
+        payload_chat = {
+            "interlocutor": {
+                "nombre": nombre,
+                "es_staff": staff,
+                "es_postulante": False,
+                "categoria": "STAFF" if staff else "TERCERO",
             },
-            _config,
-            conversation.SYSTEM_CHAT_PROMPT,
+            "contexto": contexto_chat,
+            "mensaje": contenido[:1500],
+        }
+        respuesta = await _con_typing(
+            getattr(message, "channel", None),
+            lambda: provider.chat(
+                payload_chat, _config, conversation.SYSTEM_CHAT_PROMPT
+            ),
         )
         if respuesta.get("ok"):
             propuesta = (
@@ -1060,20 +1220,29 @@ async def _responder_mencion(app, message):
                     salida = await _aprobar_por_staff(app, message)
                     if salida is not None:
                         return salida
-                else:
-                    # Rechazo y blacklist son irreversibles: el staff confirma
-                    # con palabras explícitas antes de ejecutar.
-                    confirmacion = await _pedir_confirmacion_staff(
-                        app, message, nombre_accion
+                    return await _no_pude(
+                        app, message,
+                        "⚠️ No pude aprobar la etapa escrita; revisá el estado o los logs.",
+                        "aprobar_fallido",
                     )
-                    if confirmacion is not None:
-                        logger.info(
-                            "[AI] accion_staff_propuesta app=%s accion=%s",
-                            app.get("id"), nombre_accion,
-                        )
-                        return {"status": "CONFIRMACION_PEDIDA",
-                                "accion": nombre_accion,
-                                "mensaje": confirmacion}
+                # Rechazo y blacklist son irreversibles: el staff confirma
+                # con palabras explícitas antes de ejecutar.
+                confirmacion = await _pedir_confirmacion_staff(
+                    app, message, nombre_accion
+                )
+                if confirmacion is not None:
+                    logger.info(
+                        "[AI] accion_staff_propuesta app=%s accion=%s",
+                        app.get("id"), nombre_accion,
+                    )
+                    return {"status": "CONFIRMACION_PEDIDA",
+                            "accion": nombre_accion,
+                            "mensaje": confirmacion}
+                return await _no_pude(
+                    app, message,
+                    "⚠️ No pude pedir confirmación; revisá los logs.",
+                    "confirmacion_fallida",
+                )
             candidato = respuesta["reply"]
             ok, razon = messages.validar_mensaje(candidato, "ANSWER", _config)
             if ok:

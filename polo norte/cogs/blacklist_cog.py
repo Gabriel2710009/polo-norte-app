@@ -374,6 +374,77 @@ async def aplicar_blacklist(
     return {"creado": True, "es_member": es_member, "rol_ok": rol_ok}
 
 
+async def quitar_blacklist(bot, guild, staff, uid: str, usuario_obj):
+    """Núcleo de /unblacklist sin interacción (también lo usa la IA)."""
+    registro_previo = db.obtener(uid)
+    eliminado = db.eliminar(uid)
+
+    tenia_rol = False
+    rol_ok = True
+    es_member = isinstance(usuario_obj, discord.Member)
+    if es_member and BLACKLIST_POSTULACIONES_ROLE_ID:
+        rol = guild.get_role(BLACKLIST_POSTULACIONES_ROLE_ID)
+        if rol and rol in usuario_obj.roles:
+            tenia_rol = True
+            try:
+                await usuario_obj.remove_roles(
+                    rol, reason="Unblacklist de postulaciones"
+                )
+            except Exception as e:
+                rol_ok = False
+                logger.warning("No se pudo remover rol de blacklist a %s: %s", uid, e)
+                await log_actions.log_error(
+                    "\u2705 Error removiendo rol blacklist",
+                    f"Usuario: <@{uid}>\nError: `{e}`",
+                )
+
+    resultado = {
+        "eliminado": eliminado, "tenia_rol": tenia_rol, "rol_ok": rol_ok,
+        "es_member": es_member, "registro": registro_previo,
+    }
+    if not eliminado and not tenia_rol:
+        return resultado
+
+    staff_id = getattr(staff, "id", "")
+    staff_mention = getattr(staff, "mention", None) or f"<@{staff_id}>"
+    nombre_ic = (registro_previo or {}).get("nombre_ic", "Desconocido")
+    motivo_original = (registro_previo or {}).get("motivo", "Sin registro")
+
+    embed_log = discord.Embed(
+        title="\u2705 Blacklist retirada",
+        color=discord.Color.green(),
+        timestamp=discord.utils.utcnow(),
+    )
+    embed_log.add_field(name="Nombre IC", value=nombre_ic, inline=True)
+    embed_log.add_field(name="Discord", value=f"<@{uid}>\n`{uid}`", inline=False)
+    embed_log.add_field(name="Retirada por",
+                        value=f"{staff_mention}\n`{staff_id}`", inline=True)
+    embed_log.add_field(name="Fecha",
+                        value=discord.utils.utcnow().strftime("%d/%m/%Y %H:%M UTC"),
+                        inline=True)
+    embed_log.add_field(name="Motivo original", value=motivo_original, inline=False)
+    if not eliminado:
+        embed_log.add_field(name="\u26a0\ufe0f Nota",
+                            value="Solo se removi\u00f3 el rol (no estaba en DB).",
+                            inline=False)
+    if not rol_ok:
+        embed_log.add_field(name="\u26a0\ufe0f Rol",
+                            value="No se pudo remover (revisar jerarqu\u00eda).",
+                            inline=False)
+    embed_log.set_footer(text=f"ID: {uid}")
+
+    await _enviar_embed_log(bot, embed_log)
+
+    log_actions.log_info(
+        "\u2705 Blacklist removida",
+        f"**Usuario:** <@{uid}> (`{uid}`)\n"
+        f"**Nombre IC:** {nombre_ic}\n"
+        f"**Motivo original:** {motivo_original}\n"
+        f"**Staff:** {staff_mention} (`{staff_id}`)",
+    )
+    return resultado
+
+
 async def _ejecutar_blacklist(
     interaction: discord.Interaction,
     uid: str,

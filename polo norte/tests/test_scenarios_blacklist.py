@@ -106,6 +106,25 @@ class TestCheckTicketBlacklist(unittest.TestCase):
         enviar.assert_awaited_once()
         log_info.assert_called_once()
 
+    def test_quitar_blacklist_remueve_registro(self):
+        guild = Mock()
+        staff = Mock(id=999)
+        staff.mention = "<@999>"
+        with patch.object(blacklist_cog.db, "obtener",
+                          return_value={"nombre_ic": "x", "motivo": "m"}), \
+             patch.object(blacklist_cog.db, "eliminar",
+                          return_value=True) as eliminar, \
+             patch.object(blacklist_cog, "_enviar_embed_log",
+                          new_callable=AsyncMock) as enviar, \
+             patch.object(blacklist_cog.log_actions, "log_info"), \
+             patch.object(blacklist_cog, "BLACKLIST_POSTULACIONES_ROLE_ID", 0):
+            resultado = self._run(blacklist_cog.quitar_blacklist(
+                self.bot, guild, staff, "111", object()
+            ))
+        self.assertTrue(resultado["eliminado"])
+        eliminar.assert_called_once_with("111")
+        enviar.assert_awaited_once()
+
     def test_fallback_verifica_solo_una_vez_por_ticket(self):
         blacklist_cog._tickets_verificados.clear()
         mensaje = Mock()

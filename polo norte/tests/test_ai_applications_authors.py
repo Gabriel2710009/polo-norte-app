@@ -79,6 +79,8 @@ class Base(unittest.TestCase):
                          return_value=[]),
             patch.object(observer.ai_applications_db, "listar_acciones",
                          return_value=[]),
+            patch.object(observer.pipeline, "_verificar_blacklist",
+                         return_value=(False, True)),
         ]
         for p in self.parches:
             p.start()
@@ -233,6 +235,11 @@ class TestActivacionYDerivacion(Base):
         self.assertTrue(authors.es_orden_de_blacklist("Ponelo en blacklist por scam"))
         self.assertFalse(authors.es_orden_de_blacklist("¿Lo pongo en blacklist?"))
         self.assertFalse(authors.es_orden_de_blacklist("no lo blacklistees"))
+        self.assertTrue(authors.es_orden_de_desblacklist("Sacalo de la blacklist"))
+        self.assertFalse(authors.es_orden_de_desblacklist("Ponelo en blacklist"))
+        self.assertFalse(
+            authors.es_orden_de_desblacklist("no lo saques de la blacklist")
+        )
 
     def _referencia_al_bot(self, mensaje):
         mensaje.reference = SimpleNamespace(
@@ -299,6 +306,40 @@ class TestActivacionYDerivacion(Base):
             self._procesar(mensaje, es_staff=True)
         aprobar.assert_awaited_once()
         self.assertEqual(aprobar.call_args.args[6], "staff")
+
+    def test_orden_de_aprobar_fallida_no_finge(self):
+        mensaje = self._mensaje(
+            self._autor(444, manage_roles=True), mencion=True,
+            contenido="aprueba la entrevista escrita",
+        )
+        with patch.object(observer, "_aprobar_por_staff",
+                          new_callable=AsyncMock, return_value=None):
+            self._procesar(mensaje, es_staff=True)
+        self.assertTrue(any(
+            "No pude aprobar" in r["texto"] for r in self.respuestas
+        ))
+
+    def test_typing_mientras_el_modelo_responde(self):
+        class _Typing:
+            entrado = False
+            salido = False
+
+            async def __aenter__(self):
+                _Typing.entrado = True
+
+            async def __aexit__(self, *args):
+                _Typing.salido = True
+
+        canal = Mock()
+        canal.typing = Mock(return_value=_Typing())
+
+        async def trabajo():
+            return "ok"
+
+        resultado = self._run(observer._con_typing(canal, trabajo))
+        self.assertEqual(resultado, "ok")
+        self.assertTrue(_Typing.entrado)
+        self.assertTrue(_Typing.salido)
 
     def test_tercero_no_puede_ordenar_aprobar(self):
         mensaje = self._mensaje(
@@ -445,6 +486,45 @@ class TestActivacionYDerivacion(Base):
             "registro quedó aplicado" in r["texto"] for r in self.respuestas
         ))
 
+    def test_staff_ordena_desblacklist_y_se_ejecuta(self):
+        mensaje = self._mensaje(
+            self._autor(444, manage_roles=True), mencion=True,
+            contenido="Sacalo de la blacklist",
+        )
+        quitar = AsyncMock(return_value={
+            "eliminado": True, "tenia_rol": True, "rol_ok": True,
+        })
+        with patch.object(observer, "_config",
+                          dict(observer._config, mode="live",
+                               actions_enabled=True)), \
+             patch("cogs.blacklist_cog.quitar_blacklist", quitar):
+            self._procesar(mensaje, es_staff=True)
+        quitar.assert_awaited_once()
+        self.assertTrue(any(
+            "registro quedó retirado" in r["texto"] for r in self.respuestas
+        ))
+
+    def test_pendiente_de_blacklist_se_cancela_si_pide_sacar(self):
+        mensaje, chat = self._chat("mandalo a la lista negra", "blacklist")
+        quitar = AsyncMock(return_value={
+            "eliminado": True, "tenia_rol": True, "rol_ok": True,
+        })
+        with patch.object(observer.provider, "disponible", return_value=True), \
+             patch.object(observer.provider, "chat", new=chat), \
+             patch.object(observer, "_config",
+                          dict(observer._config, mode="live",
+                               actions_enabled=True)), \
+             patch("cogs.blacklist_cog.quitar_blacklist", quitar), \
+             patch("cogs.blacklist_cog.aplicar_blacklist") as aplicar:
+            self._procesar(mensaje, es_staff=True)
+            otro = self._mensaje(
+                self._autor(444, manage_roles=True), mencion=True,
+                contenido="saca la blacklist",
+            )
+            self._procesar(otro, es_staff=True)
+        quitar.assert_awaited_once()
+        aplicar.assert_not_awaited()
+
     def test_staff_ordena_rechazar_y_se_ejecuta(self):
         mensaje = self._mensaje(
             self._autor(444, manage_roles=True), mencion=True,
@@ -465,7 +545,8 @@ class TestActivacionYDerivacion(Base):
         ))
 
     def test_reanudar_deshace_archivado(self):
-        app = {"id": 1, "state": "ARCHIVADO", "channel_id": "5001"}
+        app = {"id": 1, "state": "ARCHIVADO", "channel_id": "5001",
+               "stage": "ESCRITO_APROBADO"}
         actualizar = Mock()
         with patch.object(observer.ai_applications_db, "actualizar_aplicacion",
                           actualizar), \
@@ -483,6 +564,69 @@ class TestActivacionYDerivacion(Base):
         self.assertEqual(kwargs["state"], "OBSERVANDO")
         self.assertIsNone(kwargs["archived_at"])
         self.assertIsNone(kwargs["purge_after"])
+        # Reabrir invalida la etapa del ciclo cerrado.
+        self.assertIsNone(kwargs["stage"])
+
+    def test_reanudar_pausado_conserva_etapa(self):
+        app = {"id": 1, "state": "PAUSADO", "channel_id": "5001",
+               "stage": "ESCRITO_APROBADO"}
+        actualizar = Mock()
+        with patch.object(observer.ai_applications_db, "actualizar_aplicacion",
+                          actualizar), \
+             patch.object(observer.ai_applications_db, "listar_incidentes",
+                          return_value=[]), \
+             patch.object(observer.ai_applications_db, "registrar_accion"), \
+             patch.object(observer.notifications, "enviar_mensaje_ticket",
+                          AsyncMock()), \
+             patch.object(observer.notifications, "notificar_logs", AsyncMock()):
+            ok = self._run(observer.reanudar_ticket(
+                app, 333, None, canal=Mock()
+            ))
+        self.assertTrue(ok)
+        # Despausar no invalida una aprobación vigente.
+        self.assertNotIn("stage", actualizar.call_args.kwargs)
+
+    def test_blacklist_invalida_etapa_aprobada(self):
+        mensaje = self._mensaje(
+            self._autor(444, manage_roles=True), mencion=True,
+            contenido="Ponelo en blacklist por scam",
+        )
+        mensaje.channel.guild.get_member = Mock(
+            return_value=Mock(id=int(POSTULANTE))
+        )
+        aplicar = AsyncMock(return_value={
+            "creado": True, "es_member": True, "rol_ok": True,
+        })
+        actualizar = Mock()
+        with patch.object(observer, "_config",
+                          dict(observer._config, mode="live",
+                               actions_enabled=True)), \
+             patch.object(observer, "_app_del_canal",
+                          return_value=dict(APP, stage="ESCRITO_APROBADO")), \
+             patch.object(observer.ai_applications_db, "actualizar_aplicacion",
+                          actualizar), \
+             patch("cogs.blacklist_cog.aplicar_blacklist", aplicar):
+            self._procesar(mensaje, es_staff=True)
+        aplicar.assert_awaited_once()
+        self.assertIsNone(actualizar.call_args.kwargs.get("stage"))
+
+    def test_no_aprueba_si_esta_en_blacklist(self):
+        mensaje = self._mensaje(
+            self._autor(444, manage_roles=True), mencion=True,
+            contenido="Aprobá la postulación",
+        )
+        with patch.object(observer.pipeline, "_verificar_blacklist",
+                          return_value=(True, True)), \
+             patch.object(observer, "_config",
+                          dict(observer._config, mode="live",
+                               actions_enabled=True)), \
+             patch.object(observer.pipeline, "_aprobar_escrito",
+                          new_callable=AsyncMock) as aprobar:
+            self._procesar(mensaje, es_staff=True)
+        aprobar.assert_not_awaited()
+        self.assertTrue(any(
+            "blacklist" in r["texto"] for r in self.respuestas
+        ))
 
     def test_admin_puede_reanudar_escribiendo_al_bot(self):
         mensaje = self._mensaje(
