@@ -226,6 +226,8 @@ def extraer_de_eventos(eventos):
         parcial = extraer_de_texto(evento.get("content") or "")
         for clave, campo in (parcial.get("fields") or {}).items():
             if campo.get("value"):
+                campo = dict(campo)
+                campo["source_message_id"] = str(evento.get("message_id"))
                 acumulado[clave] = campo
     return acumulado
 
@@ -244,23 +246,49 @@ def _pregunta_por_campo(clave):
 
 
 def fusionar(resultado, campos_actuales=None, eventos=None):
-    """Combina campos nuevos y anteriores sin perder evidencia previa."""
+    """Combina campos nuevos y anteriores sin perder evidencia previa.
+
+    Si el postulante corrigió un dato en un mensaje posterior, la corrección
+    gana sobre la extracción vieja del modelo (aunque el modelo repita el
+    valor anterior al releer toda la conversación).
+    """
     actuales = dict(campos_actuales or {})
     campos = (resultado or {}).get("fields", {}) or {}
     eventos = eventos or []
-    ultimo_id = str(eventos[-1].get("message_id")) if eventos else None
+    ids = [str(e.get("message_id")) for e in eventos]
+    indice = {mid: i for i, mid in enumerate(ids)}
+    ultimo_id = ids[-1] if ids else None
+    determinista = extraer_de_eventos(eventos)
 
     for clave in CAMPOS:
-        nuevo = campos.get(clave) or {}
+        nuevo = dict(campos.get(clave) or {})
         valor = nuevo.get("value")
+        evidencia = str(nuevo.get("evidence") or "")
+        fuente = None
+        if evidencia:
+            for i in range(len(eventos) - 1, -1, -1):
+                if evidencia[:40] in (eventos[i].get("content") or ""):
+                    fuente = ids[i]
+                    break
+
+        det = determinista.get(clave) or {}
+        det_fuente = det.get("source_message_id")
+        # Solo se reemplaza si el modelo no dio valor o si su evidencia es de
+        # un mensaje más viejo que la última mención detectada del campo.
+        if det.get("value") not in (None, "", []) and (
+            valor in (None, "", [])
+            or (
+                fuente is not None and det_fuente is not None
+                and indice.get(str(det_fuente), -1) > indice.get(str(fuente), -1)
+            )
+        ):
+            nuevo = det
+            valor = nuevo.get("value")
+            evidencia = str(nuevo.get("evidence") or "")
+            fuente = det_fuente
+
         if valor in (None, "", []):
             continue
-        evidencia = nuevo.get("evidence") or ""
-        fuente = None
-        for evento in reversed(eventos):
-            if evidencia and evidencia[:40] in (evento.get("content") or ""):
-                fuente = str(evento.get("message_id"))
-                break
         actuales[clave] = {
             "field_key": clave,
             "raw_value": str(valor),

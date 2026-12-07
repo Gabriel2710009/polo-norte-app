@@ -154,6 +154,22 @@ class TestRolTemporal(Base):
         self.assertEqual(res["status"], "EJECUTADO")
         miembro.remove_roles.assert_awaited_once()
 
+    def test_rechazo_no_retira_rol_verificado(self):
+        temporal = _Rol()
+        verificado = _Rol()
+        guild = Mock()
+        guild.get_role.side_effect = lambda rid: (
+            temporal if rid == LIVE["role_temporal_id"] else verificado
+        )
+        guild.me.top_role = object()
+        miembro = Mock()
+        miembro.guild = guild
+        miembro.roles = [temporal, verificado]
+        miembro.remove_roles = AsyncMock()
+        res = self._run(actions.retirar_rol_temporal(miembro, LIVE, "rechazo"))
+        self.assertEqual(res["status"], "EJECUTADO")
+        miembro.remove_roles.assert_awaited_once_with(temporal, reason="rechazo")
+
     def test_live_sin_rol_no_hace_nada(self):
         guild = Mock()
         guild.get_role.return_value = Mock()

@@ -64,6 +64,21 @@ class TestCicloRol(Base):
             self._run(lifecycle.al_cancelar_entrevista(self.session, CONFIG))
         retirar.assert_awaited_once()
 
+    def test_rechazo_por_staff_retira_rol_y_archiva(self):
+        with patch.object(lifecycle.db, "obtener_aplicacion_por_id",
+                          return_value={"id": 1, "user_id": "111", "guild_id": "1"}), \
+             patch.object(lifecycle.actions, "retirar_rol_temporal",
+                          new_callable=AsyncMock,
+                          return_value={"status": "SIMULADO"}) as retirar, \
+             patch.object(lifecycle.db, "archivar_aplicacion") as archivar:
+            salida = self._run(lifecycle.al_rechazar_por_staff(
+                1, CONFIG, handled_by=999, motivo="test"
+            ))
+        retirar.assert_awaited_once()
+        archivar.assert_called_once()
+        self.assertEqual(archivar.call_args.kwargs["verdict"], "RECHAZADO_STAFF")
+        self.assertEqual(salida["rol"]["status"], "SIMULADO")
+
     def test_cierre_admin_retira_y_archiva(self):
         with patch.object(lifecycle.db, "obtener_aplicacion_por_id",
                           return_value={"id": 1, "user_id": "111", "guild_id": "1"}):

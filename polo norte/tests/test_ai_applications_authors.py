@@ -215,6 +215,19 @@ class TestPoliticaAutor(Base):
 
 class TestActivacionYDerivacion(Base):
 
+    def test_intencion_de_aprobacion(self):
+        self.assertTrue(authors.es_orden_de_aprobacion("Aprueba la entrevista escrita"))
+        self.assertTrue(authors.es_orden_de_aprobacion("aprobá la postulación"))
+        self.assertFalse(authors.es_orden_de_aprobacion("¿Está aprobada?"))
+        self.assertFalse(authors.es_orden_de_aprobacion("no apruebes nada"))
+
+    def test_intencion_de_rechazo_y_blacklist(self):
+        self.assertTrue(authors.es_orden_de_rechazo("Rechaza la postulación"))
+        self.assertFalse(authors.es_orden_de_rechazo("¿Lo rechazamos?"))
+        self.assertTrue(authors.es_orden_de_blacklist("Ponelo en blacklist por scam"))
+        self.assertFalse(authors.es_orden_de_blacklist("¿Lo pongo en blacklist?"))
+        self.assertFalse(authors.es_orden_de_blacklist("no lo blacklistees"))
+
     def _referencia_al_bot(self, mensaje):
         mensaje.reference = SimpleNamespace(
             resolved=SimpleNamespace(author=SimpleNamespace(id=BOT_ID))
@@ -266,6 +279,82 @@ class TestActivacionYDerivacion(Base):
         self.assertEqual(self.eventos, [])
         self.assertEqual(len(self.respuestas), 1)
         self.assertIn("<@&1307612928211554386>", self.respuestas[0]["texto"])
+
+    def test_orden_de_aprobacion_del_entrevistador_se_ejecuta(self):
+        mensaje = self._mensaje(
+            self._autor(444, manage_roles=True), mencion=True,
+            contenido="Aprueba la entrevista escrita",
+        )
+        aprobar = AsyncMock(return_value={"verdict": "APPROVED"})
+        with patch.object(observer.pipeline, "_aprobar_escrito", aprobar), \
+             patch.object(observer, "_config",
+                          dict(observer._config, mode="live",
+                               actions_enabled=True)):
+            self._procesar(mensaje, es_staff=True)
+        aprobar.assert_awaited_once()
+        self.assertEqual(aprobar.call_args.args[6], "staff")
+
+    def test_tercero_no_puede_ordenar_aprobar(self):
+        mensaje = self._mensaje(
+            self._autor(555), mencion=True,
+            contenido="Aprueba la entrevista escrita",
+        )
+        with patch.object(observer.pipeline, "_aprobar_escrito") as aprobar:
+            self._procesar(mensaje, es_staff=False)
+        aprobar.assert_not_awaited()
+        self.assertEqual(len(self.respuestas), 1)
+
+    def test_pregunta_por_aprobacion_no_dispara_accion(self):
+        mensaje = self._mensaje(
+            self._autor(444, manage_roles=True), mencion=True,
+            contenido="¿Está aprobada la entrevista escrita?",
+        )
+        with patch.object(observer.pipeline, "_aprobar_escrito") as aprobar:
+            self._procesar(mensaje, es_staff=True)
+        aprobar.assert_not_awaited()
+
+    def test_staff_ordena_blacklist_y_se_aplica(self):
+        autor = self._autor(444, manage_roles=True)
+        mensaje = self._mensaje(
+            autor, mencion=True, contenido="Ponelo en blacklist por scam"
+        )
+        miembro = Mock(id=int(POSTULANTE))
+        mensaje.channel.guild.get_member = Mock(return_value=miembro)
+        aplicar = AsyncMock(return_value={
+            "creado": True, "es_member": True, "rol_ok": True,
+        })
+        with patch.object(observer, "_config",
+                          dict(observer._config, mode="live",
+                               actions_enabled=True)), \
+             patch.object(observer.ai_applications_db, "obtener_campos",
+                          return_value={"nombre_ic": {
+                              "normalized_value": "lolete perez"}}), \
+             patch.object(observer.ai_applications_db, "obtener_eventos",
+                          return_value=[{"message_id": "1",
+                                         "content": "Nombre IC: lolete perez"}]), \
+             patch("cogs.blacklist_cog.aplicar_blacklist", aplicar):
+            self._procesar(mensaje, es_staff=True)
+        aplicar.assert_awaited_once()
+        args = aplicar.call_args.args
+        self.assertEqual(args[3], POSTULANTE)
+        self.assertEqual(args[5], "scam")
+        self.assertEqual(args[6], "lolete perez")
+
+    def test_staff_ordena_rechazar_y_se_ejecuta(self):
+        mensaje = self._mensaje(
+            self._autor(444, manage_roles=True), mencion=True,
+            contenido="Rechaza la postulación",
+        )
+        rechazar = AsyncMock(return_value={"rol": {"status": "SIMULADO"}})
+        with patch.object(observer, "_config",
+                          dict(observer._config, mode="live",
+                               actions_enabled=True)), \
+             patch.object(observer.lifecycle, "al_rechazar_por_staff", rechazar):
+            self._procesar(mensaje, es_staff=True)
+        rechazar.assert_awaited_once()
+        self.assertEqual(
+            self.respuestas[0]["texto"], observer.messages.compose_rejection()
+        )
 
     def test_admin_puede_reanudar_escribiendo_al_bot(self):
         mensaje = self._mensaje(

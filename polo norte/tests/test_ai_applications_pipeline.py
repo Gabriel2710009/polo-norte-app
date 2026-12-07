@@ -342,6 +342,38 @@ class TestPipeline(Base):
         )
         self.assertNotEqual(res["verdict"], "NEEDS_CLARIFICATION")
 
+    def test_hint_con_evidencia_vieja_se_descarta_si_hay_dato_nuevo(self):
+        eventos = [
+            {"message_id": "1",
+             "content": "Disponibilidad en horas (semanales): 3 a 4 horas"},
+            {"message_id": "2", "content": "puedo hacer 7 horas semanales"},
+        ]
+        campos = {"disponibilidad_horas": {
+            "normalized_value": "7", "source_message_id": "2",
+        }}
+        texto = "\n".join(e["content"] for e in eventos)
+        hints = pipeline._verificar_hints(
+            {"disponibilidad": {"met": False, "evidence": "3 a 4 horas"}},
+            texto, eventos=eventos, campos=campos,
+        )
+        self.assertEqual(hints, {})
+
+    def test_hint_con_evidencia_del_ultimo_mensaje_se_usa(self):
+        eventos = [
+            {"message_id": "1",
+             "content": "Disponibilidad en horas (semanales): 3 a 4 horas"},
+            {"message_id": "2", "content": "puedo hacer 7 horas semanales"},
+        ]
+        campos = {"disponibilidad_horas": {
+            "normalized_value": "7", "source_message_id": "2",
+        }}
+        texto = "\n".join(e["content"] for e in eventos)
+        hints = pipeline._verificar_hints(
+            {"disponibilidad": {"met": True, "evidence": "7 horas semanales"}},
+            texto, eventos=eventos, campos=campos,
+        )
+        self.assertEqual(hints, {"disponibilidad": True})
+
     def test_hint_de_ia_con_evidencia_aproximada_se_usa(self):
         from services.ai_applications import pipeline as p
         texto = "Me considero sociable, con buen rollo y sé manejar las cosas."

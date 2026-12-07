@@ -44,6 +44,27 @@ class TestExtraccion(unittest.TestCase):
         self.assertNotIn("edad_ooc", preguntas)
         self.assertIn("horario", preguntas)
 
+    def test_correccion_posterior_gana_sobre_valor_viejo_del_modelo(self):
+        eventos = [
+            {"message_id": "1",
+             "content": "Disponibilidad en horas (semanales): 3 a 4 horas"},
+            {"message_id": "2", "content": "puedo hacer 7 horas semanales"},
+        ]
+        resultado = {"fields": {
+            k: {"value": None, "evidence": None} for k in extraction.CAMPOS
+        }}
+        resultado["fields"]["disponibilidad_horas"] = {
+            "value": "3",
+            "evidence": "Disponibilidad en horas (semanales): 3 a 4 horas",
+        }
+        fusionados = extraction.fusionar(resultado, {}, eventos)
+        self.assertEqual(
+            fusionados["disponibilidad_horas"]["normalized_value"], "7"
+        )
+        self.assertEqual(
+            fusionados["disponibilidad_horas"]["source_message_id"], "2"
+        )
+
     def test_fusion_no_pierde_campos_anteriores(self):
         anteriores = {
             "nombre_ic": {"normalized_value": "Viejo", "raw_value": "Viejo",
@@ -231,6 +252,16 @@ class TestJuicioIAVerificado(unittest.TestCase):
         )
         reglas = {r["rule"]: r["ok"] for r in res["rule_results"]}
         self.assertFalse(reglas["disponibilidad"])
+
+    def test_juicio_negativo_no_anula_un_numero_suficiente(self):
+        # "2 meses" = 60 días: la IA no debe poder tumbar la antigüedad.
+        campos = self._campos()
+        campos["tiempo_servidor"] = {"normalized_value": "2 meses"}
+        res = decision.evaluar(
+            campos, self.CONFIG, requirement_hints={"antiguedad": False}
+        )
+        reglas = {r["rule"]: r["ok"] for r in res["rule_results"]}
+        self.assertTrue(reglas["antiguedad"])
 
 
 class TestDecision(unittest.TestCase):

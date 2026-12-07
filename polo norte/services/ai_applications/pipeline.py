@@ -100,20 +100,59 @@ REQUISITOS_CON_JUICIO_IA = (
     "edad", "antiguedad", "disponibilidad", "horario", "roleplay", "teamwork",
 )
 
+_REQUISITO_A_CAMPO = {
+    "edad": "edad_ooc",
+    "antiguedad": "tiempo_servidor",
+    "disponibilidad": "disponibilidad_horas",
+    "horario": "horario",
+    "roleplay": "cualidades",
+    "teamwork": "cualidades",
+}
 
-def _verificar_hints(requirements, texto):
-    """Acepta el juicio de la IA si su evidencia está respaldada por el texto."""
+
+def _hint_viejo(clave, evidencia, eventos, campos, indice):
+    """True si la evidencia es de un mensaje anterior al dato guardado."""
+    campo = _REQUISITO_A_CAMPO.get(clave)
+    fuente = str((campos.get(campo) or {}).get("source_message_id") or "")
+    indice_fuente = indice.get(fuente, -1)
+    if indice_fuente < 0:
+        return False
+    for i in range(len(eventos) - 1, -1, -1):
+        if _coincide(evidencia, eventos[i].get("content") or ""):
+            return i < indice_fuente
+    return False
+
+
+def _verificar_hints(requirements, texto, eventos=None, campos=None):
+    """Acepta el juicio de la IA si su evidencia está respaldada por el texto.
+
+    Se descarta un juicio cuya evidencia provenga de un mensaje más viejo que
+    el último dato del campo: el postulante pudo corregirlo después.
+    """
     salida = {}
     if not isinstance(requirements, dict):
         return salida
+    eventos = eventos or []
+    campos = campos or {}
+    indice = {str(e.get("message_id")): i for i, e in enumerate(eventos)}
     for clave in REQUISITOS_CON_JUICIO_IA:
         item = requirements.get(clave)
         if not isinstance(item, dict):
             continue
         met = item.get("met")
         evidencia = str(item.get("evidence") or "").strip()
-        if met in (True, False) and evidencia and _coincide(evidencia, texto):
-            salida[clave] = bool(met)
+        if met not in (True, False) or not evidencia:
+            continue
+        if not _coincide(evidencia, texto):
+            continue
+        if eventos and campos and _hint_viejo(
+            clave, evidencia, eventos, campos, indice
+        ):
+            logger.info(
+                "[AI] hint_descartado_por_antiguo requisito=%s", clave
+            )
+            continue
+        salida[clave] = bool(met)
     return salida
 
 
@@ -295,7 +334,9 @@ async def procesar(application_id, config, bot=None, channel=None):
     if not verificable:
         issues.append({"field": "blacklist", "detail": "no verificable"})
 
-    hints = _verificar_hints(resultado.get("requirements"), texto)
+    hints = _verificar_hints(
+        resultado.get("requirements"), texto, eventos=eventos, campos=campos
+    )
     if hints:
         logger.info("[AI] requisitos_evaluados_por_ia hints=%s", hints)
     res = decision_module.evaluar(

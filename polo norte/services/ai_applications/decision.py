@@ -77,6 +77,10 @@ def _juicio_ia(hint, valor, minimo):
             return False, f"IA dijo cumple pero {valor} < mínimo {minimo}"
         return True, "evaluado por IA con evidencia verificada"
     if hint is False:
+        if valor is not None and valor >= minimo:
+            # El número objetivo (p. ej. 2 meses = 60 días) manda sobre un
+            # juicio negativo que suele confundir unidades.
+            return True, f"valor={valor} cumple minimo={minimo}; juicio negativo descartado"
         return False, "la IA no acreditó el requisito con evidencia"
     if valor is None:
         return None, "no interpretable"

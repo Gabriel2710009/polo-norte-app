@@ -85,6 +85,27 @@ class TestCheckTicketBlacklist(unittest.TestCase):
                         self.assertFalse(ok)
                         notify.assert_not_called()
 
+    def test_aplicar_blacklist_registra_y_loguea(self):
+        guild = Mock()
+        staff = Mock(id=999)
+        staff.mention = "<@999>"
+        with patch.object(blacklist_cog.db, "agregar",
+                          return_value=True) as agregar, \
+             patch.object(blacklist_cog, "_enviar_embed_log",
+                          new_callable=AsyncMock) as enviar, \
+             patch.object(blacklist_cog.log_actions, "log_info") as log_info, \
+             patch.object(blacklist_cog, "BLACKLIST_POSTULACIONES_ROLE_ID", 0):
+            resultado = self._run(blacklist_cog.aplicar_blacklist(
+                self.bot, guild, staff, "111", object(), "scam",
+                "lolete perez", ticket_origen_id="5001",
+            ))
+        self.assertTrue(resultado["creado"])
+        agregar.assert_called_once()
+        self.assertEqual(agregar.call_args.kwargs["nombre_ic"], "lolete perez")
+        self.assertEqual(agregar.call_args.kwargs["motivo"], "scam")
+        enviar.assert_awaited_once()
+        log_info.assert_called_once()
+
     def test_fallback_verifica_solo_una_vez_por_ticket(self):
         blacklist_cog._tickets_verificados.clear()
         mensaje = Mock()

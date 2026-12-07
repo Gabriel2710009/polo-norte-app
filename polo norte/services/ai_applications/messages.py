@@ -167,6 +167,14 @@ def compose_result(config=None, guild_id=0):
     )
 
 
+def compose_rejection():
+    """Rechazo decidido por un entrevistador. Sin motivo interno."""
+    return (
+        "Gracias por tu postulación. En esta ocasión no vamos a continuar "
+        "con el proceso. Podés volver a postularte más adelante."
+    )
+
+
 def compose_escalation(config=None, mencionar_entrevistador=True):
     config = config or {}
     mencion = ""

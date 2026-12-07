@@ -290,6 +290,90 @@ class ICView(discord.ui.View):
         )
 
 
+async def aplicar_blacklist(
+    bot,
+    guild: discord.Guild,
+    staff,
+    uid: str,
+    usuario_obj,
+    motivo: str,
+    nombre_ic: str,
+    ticket_origen_id: str = None,
+    numero_ic: str = None,
+    iban_ic: str = None,
+    steam_url: str = None,
+):
+    """Núcleo de /blacklist sin interacción (también lo usa la IA)."""
+    creado = db.agregar(
+        discord_id=uid,
+        nombre_ic=nombre_ic,
+        motivo=motivo,
+        staff_id=str(getattr(staff, "id", "")),
+        ticket_origen_id=ticket_origen_id,
+        numero_ic=numero_ic,
+        iban_ic=iban_ic,
+        steam_url=steam_url,
+    )
+    if not creado:
+        return {"creado": False, "es_member": False, "rol_ok": False}
+
+    es_member = isinstance(usuario_obj, discord.Member)
+    rol_ok = True
+    if es_member and BLACKLIST_POSTULACIONES_ROLE_ID:
+        rol = guild.get_role(BLACKLIST_POSTULACIONES_ROLE_ID)
+        if rol:
+            try:
+                await usuario_obj.add_roles(rol, reason="Blacklist de postulaciones")
+            except Exception as e:
+                rol_ok = False
+                logger.warning("No se pudo asignar rol de blacklist a %s: %s", uid, e)
+                await log_actions.log_error(
+                    "\U0001f6ab Error asignando rol blacklist",
+                    f"Usuario: <@{uid}>\nRol: <@&{BLACKLIST_POSTULACIONES_ROLE_ID}>\nError: `{e}`",
+                )
+
+    embed = discord.Embed(
+        title="\U0001f6ab Blacklist de Postulaciones",
+        color=discord.Color.red(),
+        timestamp=discord.utils.utcnow(),
+    )
+    embed.add_field(name="Nombre IC", value=nombre_ic, inline=True)
+    if numero_ic:
+        embed.add_field(name="N\u00famero IC", value=numero_ic, inline=True)
+    if iban_ic:
+        embed.add_field(name="IBAN IC", value=iban_ic, inline=True)
+    if steam_url:
+        embed.add_field(name="Steam", value=steam_url, inline=False)
+    embed.add_field(name="Discord", value=f"<@{uid}>\n`{uid}`", inline=False)
+    embed.add_field(name="Motivo", value=motivo, inline=False)
+    staff_id = getattr(staff, "id", "")
+    staff_mention = getattr(staff, "mention", None) or f"<@{staff_id}>"
+    embed.add_field(
+        name="Aplicada por",
+        value=f"{staff_mention}\n`{staff_id}`",
+        inline=True,
+    )
+    embed.add_field(name="Fecha", value=discord.utils.utcnow().strftime("%d/%m/%Y %H:%M UTC"), inline=True)
+    if ticket_origen_id:
+        embed.add_field(name="Ticket origen", value=f"<#{ticket_origen_id}>", inline=True)
+    if not rol_ok:
+        embed.add_field(name="\u26a0\ufe0f Rol", value="No se pudo asignar (revisar jerarqu\u00eda).", inline=False)
+    elif not es_member:
+        embed.add_field(name="\u2139\ufe0f Rol", value="Usuario no est\u00e1 en el servidor. Solo se registr\u00f3 en DB.", inline=False)
+    embed.set_footer(text=f"ID: {uid}")
+
+    await _enviar_embed_log(bot, embed)
+
+    log_actions.log_info(
+        "\U0001f6ab Blacklist aplicada",
+        f"**Usuario:** <@{uid}> (`{uid}`)\n"
+        f"**Nombre IC:** {nombre_ic}\n"
+        f"**Motivo:** {motivo}\n"
+        f"**Staff:** {staff_mention} (`{staff_id}`)",
+    )
+    return {"creado": True, "es_member": es_member, "rol_ok": rol_ok}
+
+
 async def _ejecutar_blacklist(
     interaction: discord.Interaction,
     uid: str,
@@ -323,71 +407,20 @@ async def _ejecutar_blacklist(
                     ticket_origen_encontrado = str(channel.id)
                     break
 
-    creado = db.agregar(
-        discord_id=uid,
-        nombre_ic=nombre_ic,
-        motivo=motivo,
-        staff_id=str(interaction.user.id),
+    resultado = await aplicar_blacklist(
+        bot, guild, interaction.user, uid, usuario_obj, motivo, nombre_ic,
         ticket_origen_id=ticket_origen_encontrado,
-        numero_ic=numero_ic,
-        iban_ic=iban_ic,
-        steam_url=steam_url,
+        numero_ic=numero_ic, iban_ic=iban_ic, steam_url=steam_url,
     )
+    creado = resultado["creado"]
+    es_member = resultado["es_member"]
+    rol_ok = resultado["rol_ok"]
 
     if not creado:
         await interaction.followup.send(
             "\u274c Error inesperado al crear la blacklist (posible duplicado).", ephemeral=True,
         )
         return
-
-    es_member = isinstance(usuario_obj, discord.Member)
-    rol_ok = True
-    if es_member and BLACKLIST_POSTULACIONES_ROLE_ID:
-        rol = guild.get_role(BLACKLIST_POSTULACIONES_ROLE_ID)
-        if rol:
-            try:
-                await usuario_obj.add_roles(rol, reason="Blacklist de postulaciones")
-            except Exception as e:
-                rol_ok = False
-                logger.warning("No se pudo asignar rol de blacklist a %s: %s", uid, e)
-                await log_actions.log_error(
-                    "\U0001f6ab Error asignando rol blacklist",
-                    f"Usuario: <@{uid}>\nRol: <@&{BLACKLIST_POSTULACIONES_ROLE_ID}>\nError: `{e}`",
-                )
-
-    embed = discord.Embed(
-        title="\U0001f6ab Blacklist de Postulaciones",
-        color=discord.Color.red(),
-        timestamp=discord.utils.utcnow(),
-    )
-    embed.add_field(name="Nombre IC", value=nombre_ic, inline=True)
-    if numero_ic:
-        embed.add_field(name="N\u00famero IC", value=numero_ic, inline=True)
-    if iban_ic:
-        embed.add_field(name="IBAN IC", value=iban_ic, inline=True)
-    if steam_url:
-        embed.add_field(name="Steam", value=steam_url, inline=False)
-    embed.add_field(name="Discord", value=f"<@{uid}>\n`{uid}`", inline=False)
-    embed.add_field(name="Motivo", value=motivo, inline=False)
-    embed.add_field(name="Aplicada por", value=f"{interaction.user.mention}\n`{interaction.user.id}`", inline=True)
-    embed.add_field(name="Fecha", value=discord.utils.utcnow().strftime("%d/%m/%Y %H:%M UTC"), inline=True)
-    if ticket_origen_encontrado:
-        embed.add_field(name="Ticket origen", value=f"<#{ticket_origen_encontrado}>", inline=True)
-    if not rol_ok:
-        embed.add_field(name="\u26a0\ufe0f Rol", value="No se pudo asignar (revisar jerarqu\u00eda).", inline=False)
-    elif not es_member:
-        embed.add_field(name="\u2139\ufe0f Rol", value="Usuario no est\u00e1 en el servidor. Solo se registr\u00f3 en DB.", inline=False)
-    embed.set_footer(text=f"ID: {uid}")
-
-    await _enviar_embed_log(bot, embed)
-
-    log_actions.log_info(
-        "\U0001f6ab Blacklist aplicada",
-        f"**Usuario:** <@{uid}> (`{uid}`)\n"
-        f"**Nombre IC:** {nombre_ic}\n"
-        f"**Motivo:** {motivo}\n"
-        f"**Staff:** {interaction.user} (`{interaction.user.id}`)",
-    )
 
     if not es_member:
         await interaction.followup.send(

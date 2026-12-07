@@ -53,6 +53,43 @@ def es_toma_de_control(texto):
     return bool(_TOMA_CONTROL.search(texto or ""))
 
 
+_ORDEN_APROBAR = re.compile(
+    r"\b(?:aprob[aá]|aprueb[aá]|aprobar|acept[aá])\b", re.IGNORECASE
+)
+_ORDEN_RECHAZAR = re.compile(
+    r"\b(?:rechaz[aá]|rechazar|deneg[aá]|denegar)\b", re.IGNORECASE
+)
+_ORDEN_BLACKLIST = re.compile(
+    r"\bblacklist\b|\bblackliste[aá]\b", re.IGNORECASE
+)
+_NEGACION_ORDEN = re.compile(
+    r"\bno\s+(?:lo\s+|la\s+)?(?:aprueb|aprob|rechac|deneg|blacklist)",
+    re.IGNORECASE,
+)
+
+
+def _es_orden(texto, patron):
+    texto = texto or ""
+    if "?" in texto or _NEGACION_ORDEN.search(texto):
+        return False
+    return bool(patron.search(texto))
+
+
+def es_orden_de_aprobacion(texto):
+    """Un entrevistador ordena aprobar (no pregunta por el estado)."""
+    return _es_orden(texto, _ORDEN_APROBAR)
+
+
+def es_orden_de_rechazo(texto):
+    """Un entrevistador ordena rechazar la postulación."""
+    return _es_orden(texto, _ORDEN_RECHAZAR)
+
+
+def es_orden_de_blacklist(texto):
+    """Un entrevistador ordena poner al usuario en la blacklist."""
+    return _es_orden(texto, _ORDEN_BLACKLIST)
+
+
 def mencion_real(message, bot=None):
     """Detecta menciones reales por ID. Nunca busca el nombre en el texto."""
     bot_id = getattr(getattr(bot, "user", None), "id", None)

@@ -12,6 +12,7 @@ ejecuta acciones sobre Discord (roles, canales ni aprobaciones).
 
 import json
 import logging
+import re
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -19,8 +20,8 @@ import discord
 
 from database import ai_applications_db
 from services.ai_applications import (
-    authors, conversation, events, messages, notifications, pipeline, provider,
-    retention, security,
+    authors, conversation, events, lifecycle, messages, notifications, pipeline,
+    provider, retention, security,
 )
 from utils import config_manager
 
@@ -654,6 +655,154 @@ def _contexto_ticket(app):
     return contexto
 
 
+async def _aprobar_por_staff(app, message):
+    """Un entrevistador ordenó aprobar la etapa escrita: se ejecuta ya.
+
+    Solo se actúa en modo live con acciones habilitadas y fuera de estados
+    de seguridad. Es una orden humana verificada por permisos de Discord,
+    no una decisión del modelo.
+    """
+    estado = app.get("state")
+    if estado in ("BLOQUEADO", "ARCHIVADO", "PAUSADO"):
+        return None
+    if app.get("stage") == "ESCRITO_APROBADO":
+        return None
+    if not _config.get("actions_enabled", False) or \
+            str(_config.get("mode", "live")).lower() != "live":
+        return None
+    channel = getattr(message, "channel", None)
+    if channel is None:
+        return None
+    res = {
+        "verdict": "APPROVED",
+        "reasons": ["Aprobación de la etapa escrita solicitada por el entrevistador"],
+        "rule_results": [], "missing": [], "questions": [],
+        "security_flags": {}, "issues": [],
+    }
+    try:
+        salida = await pipeline._aprobar_escrito(
+            app["id"], app, res, _config, _bot, channel, "staff",
+            getattr(message, "id", None),
+        )
+    except Exception as e:
+        _state["errors"] += 1
+        logger.warning(
+            "[AI] aprobacion_staff_error app=%s error=%s", app.get("id"), e
+        )
+        return None
+    if salida.get("verdict") == "APPROVED":
+        try:
+            ai_applications_db.actualizar_aplicacion(
+                app["id"], state="OBSERVANDO", verdict="APPROVED"
+            )
+        except Exception:
+            pass
+        logger.info(
+            "[AI] aprobacion_staff app=%s autor=%s",
+            app["id"], getattr(getattr(message, "author", None), "id", None),
+        )
+    return salida
+
+
+def _motivo_orden(contenido):
+    m = re.search(r"(?:motivo|por)\s*:?\s*(.+)$", contenido or "", re.IGNORECASE)
+    return m.group(1).strip()[:200] if m else ""
+
+
+async def _blacklist_por_staff(app, message, contenido):
+    """El entrevistador ordenó blacklistear: se aplica con los datos del ticket.
+
+    Los datos IC salen de lo ya capturado en la conversación (campos en DB y
+    los parsers existentes de blacklist), no de lo que invente el modelo.
+    """
+    if not _config.get("actions_enabled", False) or \
+            str(_config.get("mode", "live")).lower() != "live":
+        return None
+    if app.get("state") in ("BLOQUEADO", "ARCHIVADO"):
+        return None
+    uid = str(app.get("user_id") or "")
+    guild = getattr(getattr(message, "channel", None), "guild", None)
+    staff = getattr(message, "author", None)
+    if not uid or guild is None or staff is None:
+        return None
+    member = guild.get_member(int(uid))
+    if member is None:
+        return None
+    try:
+        from cogs import blacklist_cog
+    except Exception:
+        return None
+
+    nombre_ic = "Desconocido"
+    numero_ic = iban_ic = steam_url = None
+    try:
+        campos = ai_applications_db.obtener_campos(app["id"])
+        nombre_ic = str(
+            (campos.get("nombre_ic") or {}).get("normalized_value") or nombre_ic
+        )
+    except Exception:
+        pass
+    try:
+        eventos = ai_applications_db.obtener_eventos(app["id"], limite=200)
+        datos = blacklist_cog._extraer_datos_ic([
+            SimpleNamespace(content=e.get("content") or "", embeds=[])
+            for e in eventos
+        ])
+        if nombre_ic == "Desconocido" and datos.get("nombre_ic"):
+            nombre_ic = datos["nombre_ic"]
+        numero_ic = datos.get("numero_ic")
+        iban_ic = datos.get("iban_ic")
+        steam_url = datos.get("steam_url")
+    except Exception as e:
+        logger.debug("[AI] datos_ic_no_extraidos app=%s error=%s", app.get("id"), e)
+
+    try:
+        resultado = await blacklist_cog.aplicar_blacklist(
+            _bot, guild, staff, uid, member,
+            _motivo_orden(contenido) or "Orden del entrevistador",
+            nombre_ic,
+            ticket_origen_id=str(getattr(message.channel, "id", "")) or None,
+            numero_ic=numero_ic, iban_ic=iban_ic, steam_url=steam_url,
+        )
+    except Exception as e:
+        _state["errors"] += 1
+        logger.warning("[AI] blacklist_staff_error app=%s error=%s", app.get("id"), e)
+        return None
+    logger.info(
+        "[AI] blacklist_staff app=%s autor=%s creado=%s",
+        app["id"], getattr(staff, "id", None), resultado.get("creado"),
+    )
+    return {"verdict": app.get("verdict"), "blacklist": resultado}
+
+
+async def _rechazar_por_staff(app, message):
+    """El entrevistador ordenó rechazar: se avisa y se archiva la postulación."""
+    if not _config.get("actions_enabled", False) or \
+            str(_config.get("mode", "live")).lower() != "live":
+        return None
+    if app.get("state") in ("BLOQUEADO", "ARCHIVADO"):
+        return None
+    channel = getattr(message, "channel", None)
+    if channel is None:
+        return None
+    mensaje_id = getattr(message, "id", None)
+    try:
+        await notifications.enviar_mensaje_ticket(
+            app["id"], channel, _config, messages.compose_rejection(), "ANSWER",
+            referencia=f"rechazo:{mensaje_id}", reply_to=mensaje_id, bot=_bot,
+        )
+        salida = await lifecycle.al_rechazar_por_staff(
+            app["id"], _config, bot=_bot,
+            handled_by=getattr(getattr(message, "author", None), "id", None),
+        )
+    except Exception as e:
+        _state["errors"] += 1
+        logger.warning("[AI] rechazo_staff_error app=%s error=%s", app.get("id"), e)
+        return None
+    logger.info("[AI] rechazo_staff app=%s salida=%s", app["id"], salida)
+    return {"verdict": "RECHAZADO_STAFF", "lifecycle": salida}
+
+
 async def _responder_mencion(app, message):
     """Respuesta puntual a un tercero que mencionó al bot. No toca el estado."""
     contenido = (getattr(message, "content", "") or "").strip()
@@ -662,6 +811,18 @@ async def _responder_mencion(app, message):
         return None
     autor = getattr(message, "author", None)
     staff = authors.es_staff(autor) if autor is not None else False
+    if staff and authors.es_orden_de_blacklist(contenido):
+        salida = await _blacklist_por_staff(app, message, contenido)
+        if salida is not None:
+            return salida
+    elif staff and authors.es_orden_de_rechazo(contenido):
+        salida = await _rechazar_por_staff(app, message)
+        if salida is not None:
+            return salida
+    elif staff and authors.es_orden_de_aprobacion(contenido):
+        salida = await _aprobar_por_staff(app, message)
+        if salida is not None:
+            return salida
     if estado in ("HUMAN_REVIEW", "PAUSADO") and not staff:
         # Derivado: el postulante y los terceros quedan en pausa hasta que un
         # encargado reanude. El staff sigue recibiendo respuestas.

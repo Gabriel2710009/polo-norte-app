@@ -93,6 +93,34 @@ async def al_cancelar_entrevista(session, config, bot=None):
         return {"error": str(e)}
 
 
+async def al_rechazar_por_staff(application_id, config, bot=None,
+                                handled_by=None, motivo=None):
+    """Rechazo explícito ordenado por un entrevistador verificado."""
+    app = db.obtener_aplicacion_por_id(application_id)
+    if not app:
+        return {"error": "aplicacion_no_encontrada"}
+    if app.get("state") == "ARCHIVADO":
+        return {"error": "ya_archivada"}
+    member = None
+    if bot is not None:
+        guild = bot.get_guild(int(app.get("guild_id") or 0))
+        if guild is not None:
+            member = guild.get_member(int(app.get("user_id") or 0))
+    retiro = await actions.retirar_rol_temporal(
+        member, config, "Rechazo ordenado por entrevistador"
+    )
+    db.archivar_aplicacion(
+        application_id,
+        purge_days=int(config.get("retention_days", 7)),
+        verdict="RECHAZADO_STAFF",
+    )
+    logger.info(
+        "[AI] rechazo_staff app=%s por=%s motivo=%s rol=%s",
+        application_id, handled_by, motivo, retiro,
+    )
+    return {"rol": retiro}
+
+
 async def al_cerrar_por_administrador(application_id, config, bot=None,
                                       handled_by=None):
     """Cierre explícito confirmado por un administrador real."""
