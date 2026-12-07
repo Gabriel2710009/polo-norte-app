@@ -1263,6 +1263,7 @@ async def _responder_mencion(app, message):
         resultado = await notifications.enviar_mensaje_ticket(
             app["id"], getattr(message, "channel", None), _config,
             texto, "ANSWER",
+            aprobacion_validada=app.get("stage") == "ESCRITO_APROBADO",
             referencia=f"mencion:{getattr(message, 'id', 0)}",
             reply_to=getattr(message, "id", None), bot=_bot,
         )

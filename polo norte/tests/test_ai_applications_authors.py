@@ -48,6 +48,7 @@ class Base(unittest.TestCase):
                 "proposito": proposito, "texto": texto,
                 "referencia": referencia, "app_id": app_id,
                 "reply_to": reply_to,
+                "aprobacion_validada": aprobacion_validada,
             })
             return {"status": "SIMULADO"}
 
@@ -359,6 +360,17 @@ class TestActivacionYDerivacion(Base):
         with patch.object(observer.pipeline, "_aprobar_escrito") as aprobar:
             self._procesar(mensaje, es_staff=True)
         aprobar.assert_not_awaited()
+
+    def test_mencion_en_ticket_aprobado_valida_la_aprobacion(self):
+        mensaje = self._mensaje(
+            self._autor(555), mencion=True, contenido="hola",
+        )
+        app = dict(APP, stage="ESCRITO_APROBADO", verdict="APPROVED")
+        with patch.object(observer, "_app_del_canal", return_value=app):
+            self._procesar(mensaje, es_staff=False)
+        self.assertEqual(len(self.respuestas), 1)
+        self.assertTrue(self.respuestas[0]["aprobacion_validada"])
+        self.assertIn("aprobada", self.respuestas[0]["texto"])
 
     def test_staff_archivado_sigue_recibiendo_chat(self):
         app = dict(APP, state="ARCHIVADO")

@@ -8,6 +8,7 @@ En dry_run no se llama al modelo y ninguna acción llega a Discord.
 import hashlib
 import json
 import logging
+import re
 from datetime import datetime, timezone
 
 from database import ai_applications_db as db
@@ -27,6 +28,21 @@ def _eventos_autorizados(eventos):
         if (e.get("autor_categoria") or "POSTULANTE") in permitidos
         and not e.get("author_is_staff")
     ]
+
+
+_PROMESA_PLANTILLA = re.compile(
+    r"(?:ac[aá]|aqu[ií]|te\s+(?:paso|dejo|mando|env[ií]o)|va)"
+    r"[^\n]{0,30}plantilla",
+    re.IGNORECASE,
+)
+
+
+def _promete_plantilla(texto):
+    """Solo una promesa explícita de enviar la plantilla, no una mención."""
+    texto = (texto or "").strip()
+    if not texto or len(texto) > 300 or "Edad OOC" in texto:
+        return False
+    return bool(_PROMESA_PLANTILLA.search(texto))
 
 
 def _extraer_conversacion(eventos):
@@ -519,9 +535,8 @@ async def procesar(application_id, config, bot=None, channel=None):
             reply_texto = conversation.PLANTILLA
         else:
             reply_texto = resultado.get("reply")
-        # Si promete la plantilla, entregarla de verdad.
-        if reply_texto and "plantilla" in reply_texto.lower() and \
-                "Edad OOC" not in reply_texto:
+        # Solo si promete explícitamente enviarla; mencionarla no alcanza.
+        if _promete_plantilla(reply_texto):
             reply_texto = conversation.PLANTILLA
         if not reply_texto and config.get("answers_enabled", True):
             reply_texto = conversation.fallback_reply(
@@ -624,9 +639,18 @@ async def procesar(application_id, config, bot=None, channel=None):
             logger.warning("[AI] reply_rechazado razon=%s", razon)
 
     # Un intento por RONDA de aclaración, no por pregunta: dos preguntas en
-    # un mismo mensaje no consumen dos de los tres intentos.
+    # un mismo mensaje no consumen dos de los tres intentos. Una plantilla
+    # repetida sin que la hayan pedido también cuenta, para no ciclar gratis.
+    plantilla_no_pedida = (
+        not pedir_plantilla
+        and reply_texto == conversation.PLANTILLA
+        and bool(salientes.get("REPLY"))
+    )
     db.actualizar_aplicacion(
-        application_id, clarification_attempts=intentos + (1 if enviadas else 0)
+        application_id,
+        clarification_attempts=intentos + (
+            1 if enviadas or plantilla_no_pedida else 0
+        ),
     )
     return {
         "verdict": res["verdict"], "origen": origen,

@@ -124,6 +124,24 @@ class Base(unittest.TestCase):
             "occurred_at": datetime.now(timezone.utc),
         }
 
+    def _resultado(self, reply, questions=None):
+        return {
+            "reply": reply,
+            "fields": {k: {"value": None, "evidence": None}
+                       for k in extraction.CAMPOS},
+            "requirements": {},
+            "issues": [],
+            "questions": questions or [],
+            "security_flags": {"injection": False, "insult": False},
+        }
+
+    def _procesar_con_modelo(self, resultado, config=None):
+        config = config or dict(CONFIG, mode="live", analysis_enabled=True)
+        with patch.object(pipeline.provider, "disponible", return_value=True), \
+             patch.object(pipeline.provider, "analyze", new_callable=AsyncMock,
+                          return_value={"ok": True, "data": resultado}):
+            return self._run(pipeline.procesar(1, config))
+
 
 class TestPipeline(Base):
 
@@ -413,6 +431,43 @@ class TestPipeline(Base):
         self.assertEqual(len(horario), 1)
         self.assertEqual(horario[0]["question_text"],
                          "¿Sos de España o de Latam?")
+
+    def test_plantilla_mencionada_no_se_reenvia(self):
+        self.eventos = [self._evento("Edad OOC: 20")]
+        resultado = self._resultado(
+            "Registré los datos de la plantilla.",
+            [{"field": "horario", "text": "¿Sos de España o de Latam?"}],
+        )
+        self._procesar_con_modelo(resultado)
+        mensajes = [a for a in self.acciones
+                    if a["type"] == "SEND_TICKET_MESSAGE"
+                    and "QUESTION" in a["clave"]]
+        self.assertTrue(mensajes)
+        self.assertNotIn(conversation.PLANTILLA, mensajes[0]["payload"])
+        self.assertIn("Registré los datos", mensajes[0]["payload"])
+
+    def test_promesa_explicita_de_plantilla_se_cumple(self):
+        self.eventos = [self._evento("Edad OOC: 20")]
+        resultado = self._resultado(
+            "Te paso la plantilla ahora.",
+            [{"field": "horario", "text": "¿Sos de España o de Latam?"}],
+        )
+        self._procesar_con_modelo(resultado)
+        mensajes = [a for a in self.acciones
+                    if a["type"] == "SEND_TICKET_MESSAGE"
+                    and "QUESTION" in a["clave"]]
+        self.assertTrue(mensajes)
+        self.assertIn(conversation.PLANTILLA, mensajes[0]["payload"])
+
+    def test_plantilla_no_pedida_cuenta_como_intento(self):
+        self.eventos = [self._evento("Edad OOC: 20")]
+        resultado = self._resultado(
+            "Te paso la plantilla ahora.",
+            [{"field": "horario", "text": "¿Sos de España o de Latam?"}],
+        )
+        with patch.object(pipeline.db, "registrar_pregunta", return_value=None):
+            self._procesar_con_modelo(resultado)
+        self.assertEqual(self.app.get("clarification_attempts"), 1)
 
     def test_reply_de_la_ia_con_pregunta_no_se_duplica(self):
         config = dict(CONFIG, mode="live", analysis_enabled=True)
