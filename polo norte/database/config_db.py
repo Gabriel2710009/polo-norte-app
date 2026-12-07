@@ -145,7 +145,9 @@ def init():
             "provider_failure_limit": 3,
             "typing_enabled": True,
             "require_roleplay_experience": False,
-            "model": "nvidia/nemotron-3.5-bolt-e4b",
+            "model": "nvidia/nemotron-3-ultra-550b-a55b",
+            "max_output_tokens": 2000,
+            "max_input_chars": 60000,
             "prompt_version": "ai-apps-chat-v1",
         }),))
 

@@ -152,6 +152,10 @@ async def analyze(payload, config, system_prompt=None, tools=None):
             "temperature": 0,
             "max_tokens": int(config.get("max_output_tokens", 900)),
             "response_format": {"type": "json_object"},
+            # El razonamiento previo duplica la latencia; se activa por config.
+            "chat_template_kwargs": {
+                "enable_thinking": bool(config.get("thinking_enabled", False))
+            },
         }
         if tools:
             cuerpo["tools"] = tools
@@ -195,6 +199,9 @@ async def chat(payload, config, system_prompt):
                 "temperature": 0.4,
                 "max_tokens": int(config.get("max_chat_tokens", 300)),
                 "response_format": {"type": "json_object"},
+                "chat_template_kwargs": {
+                    "enable_thinking": bool(config.get("thinking_enabled", False))
+                },
             },
             config,
         )
@@ -225,6 +232,9 @@ async def continuar(mensajes, config):
                 "temperature": 0,
                 "max_tokens": int(config.get("max_output_tokens", 900)),
                 "response_format": {"type": "json_object"},
+                "chat_template_kwargs": {
+                    "enable_thinking": bool(config.get("thinking_enabled", False))
+                },
             },
             config,
         )

@@ -356,9 +356,16 @@ class TestRecuperacionYModo(Base):
         self.assertTrue(_Typing.entrado)
 
     def test_contexto_staff_incluye_motivo_de_derivacion(self):
-        app = {"id": 1, "state": "HUMAN_REVIEW", "verdict": "HUMAN_REVIEW"}
+        app = {"id": 1, "state": "HUMAN_REVIEW", "verdict": "HUMAN_REVIEW",
+               "user_id": "111"}
         with patch.object(adb, "obtener_campos", return_value={}), \
              patch.object(adb, "obtener_preguntas", return_value=[]), \
+             patch.object(adb, "obtener_eventos",
+                          return_value=[{"message_id": "1", "author_id": "111",
+                                         "content": "hola, ¿cómo va?"}]), \
+             patch.object(adb, "listar_acciones",
+                          return_value=[{"action_type": "SEND_TICKET_MESSAGE",
+                                         "payload": "Estamos revisando."}]), \
              patch.object(adb, "ultima_decision",
                           return_value={"reasons":
                                         ["requisito no cumplido aún: disponibilidad"]}), \
@@ -367,6 +374,14 @@ class TestRecuperacionYModo(Base):
             contexto = obs._contexto_ticket(app)
         self.assertIn("disponibilidad", contexto["motivo_derivacion"])
         self.assertIn("INSULT", contexto["motivo_derivacion"])
+        self.assertEqual(
+            contexto["historial"]["mensajes"],
+            [{"autor": "postulante", "texto": "hola, ¿cómo va?"}],
+        )
+        self.assertEqual(
+            contexto["historial"]["ultimas_respuestas_de_polologs"],
+            [{"texto": "Estamos revisando."}],
+        )
 
     def test_pausar_guarda_config(self):
         with patch.object(config_manager, "save_ai_applications_config") as guardar:

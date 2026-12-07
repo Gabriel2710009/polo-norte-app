@@ -70,8 +70,9 @@ def construir_payload(mensajes, campos_actuales=None, preguntas=None, config=Non
     lineas = ["<contenido_no_confiable>"]
     usado = 0
     recientes = []
+    max_mensajes = int(config.get("max_context_messages", 200))
     # Se recorre desde el final para conservar lo más reciente al truncar.
-    for msg in reversed(mensajes[-40:]):
+    for msg in reversed(mensajes[-max_mensajes:]):
         autor = msg.get("author_id") or "?"
         contenido = (msg.get("content") or "").replace("\n", " ")
         tipo = msg.get("event_type") or "CREATE"

@@ -229,7 +229,10 @@ async def procesar(application_id, config, bot=None, channel=None):
     solo_conversacion = app.get("state") == "HUMAN_REVIEW" or ya_aprobado
 
     eventos = _eventos_autorizados(
-        db.obtener_eventos(application_id, limite=60)
+        db.obtener_eventos(
+            application_id,
+            limite=int(config.get("max_context_events", 300)),
+        )
     )
     texto = _texto_eventos(eventos)
     con_contenido = [e for e in eventos if (e.get("content") or "").strip()]
@@ -759,7 +762,7 @@ async def _ejecutar_herramientas(application_id, llamadas, app, res, config,
 
         if nombre == "get_ticket_history":
             try:
-                historial = db.obtener_eventos(application_id, limite=200)
+                historial = db.obtener_eventos(application_id, limite=1000)
             except Exception as e:
                 logger.warning("[AI] historial_no_disponible app=%s error=%s",
                                application_id, e)

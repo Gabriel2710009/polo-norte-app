@@ -13,6 +13,7 @@ ejecuta acciones sobre Discord (roles, canales ni aprobaciones).
 import json
 import logging
 import re
+import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -627,7 +628,48 @@ def _motivo_derivacion(app):
     return "; ".join(dict.fromkeys(motivos))
 
 
-def _contexto_ticket(app):
+def _historial_chat(app, guild=None, limite=40):
+    """Memoria conversacional acotada: últimos mensajes y respuestas del bot."""
+    try:
+        eventos = ai_applications_db.obtener_eventos(app["id"], limite=limite)
+    except Exception:
+        eventos = []
+    mensajes = []
+    for e in eventos:
+        autor_id = e.get("author_id")
+        nombre = None
+        if guild is not None and autor_id:
+            try:
+                miembro = guild.get_member(int(autor_id))
+            except Exception:
+                miembro = None
+            if miembro is not None:
+                nombre = getattr(miembro, "display_name", None)
+        if not nombre:
+            nombre = ("postulante" if str(autor_id) == str(app.get("user_id"))
+                      else "usuario")
+        mensajes.append({
+            "autor": nombre,
+            "texto": (e.get("content") or "")[:500],
+        })
+    respuestas = []
+    try:
+        acciones = ai_applications_db.listar_acciones(app["id"])
+    except Exception:
+        acciones = []
+    for accion in acciones:
+        if accion.get("action_type") != "SEND_TICKET_MESSAGE":
+            continue
+        texto = str(accion.get("payload") or "").strip()
+        if texto:
+            respuestas.append({"texto": texto[:500]})
+    return {
+        "mensajes": mensajes,
+        "ultimas_respuestas_de_polologs": respuestas[-15:],
+    }
+
+
+def _contexto_ticket(app, guild=None):
     """Contexto operativo del ticket para staff, sin datos internos."""
     estado = app.get("state") or "OBSERVANDO"
     contexto = {
@@ -635,6 +677,7 @@ def _contexto_ticket(app):
         "veredicto": app.get("verdict") or "sin definir",
         "campos": {},
         "preguntas": [],
+        "historial": _historial_chat(app, guild),
         "motivo_derivacion": (
             _motivo_derivacion(app)
             if estado in ("HUMAN_REVIEW", "PAUSADO", "BLOQUEADO")
@@ -728,10 +771,13 @@ async def _blacklist_por_staff(app, message, contenido):
     guild = getattr(getattr(message, "channel", None), "guild", None)
     staff = getattr(message, "author", None)
     if not uid or guild is None or staff is None:
+        logger.info(
+            "[AI] blacklist_staff_omitida app=%s motivo=datos_faltantes uid=%s",
+            app.get("id"), bool(uid),
+        )
         return None
+    # Sin miembro cacheado igual se registra en DB y se loguea; el rol se omite.
     member = guild.get_member(int(uid))
-    if member is None:
-        return None
     try:
         from cogs import blacklist_cog
     except Exception:
@@ -818,6 +864,54 @@ async def _rechazar_por_staff(app, message):
 
 _ACCIONES_STAFF = {"aprobar", "rechazar", "blacklist"}
 
+# Confirmaciones pendientes por canal: mientras espera la palabra exacta, la
+# IA no responde a ningún otro mensaje del mismo staff.
+_confirmaciones_pendientes = {}
+_CONFIRMAR = {
+    "blacklist": re.compile(r"\bblacklist\b|\bblackliste[aá]\b", re.IGNORECASE),
+    "rechazar": re.compile(
+        r"\brechaz[aá]|\brechazar\b|\bdeneg[aá]", re.IGNORECASE
+    ),
+}
+_CANCELAR = re.compile(
+    r"\bcancel(?:a|á|ar|o)\b|\bdejalo\b|\bolvidalo\b|\bno\b", re.IGNORECASE
+)
+_CONFIRMACION_TTL = 600
+_CONTINUAR = object()
+
+
+async def _resolver_pendiente(app, message, staff, contenido):
+    canal_id = getattr(getattr(message, "channel", None), "id", 0)
+    pendiente = _confirmaciones_pendientes.get(canal_id)
+    if not pendiente:
+        return _CONTINUAR
+    autor_id = str(getattr(getattr(message, "author", None), "id", ""))
+    if not staff or autor_id != pendiente.get("staff_id"):
+        return _CONTINUAR
+    if time.time() > pendiente.get("expira", 0):
+        _confirmaciones_pendientes.pop(canal_id, None)
+        return _CONTINUAR
+    patron = _CONFIRMAR.get(pendiente.get("accion"))
+    if patron and patron.search(contenido or ""):
+        _confirmaciones_pendientes.pop(canal_id, None)
+        if pendiente["accion"] == "blacklist":
+            salida = await _blacklist_por_staff(app, message, contenido)
+        else:
+            salida = await _rechazar_por_staff(app, message)
+        if salida is None:
+            await _confirmar_staff(
+                app, message,
+                "⚠️ No pude ejecutar la acción; revisá los logs.",
+                "accion_fallida",
+            )
+        return salida
+    if _CANCELAR.search(contenido or ""):
+        _confirmaciones_pendientes.pop(canal_id, None)
+        await _confirmar_staff(app, message, "Cancelado.", "cancelado")
+        return None
+    # Esperando la palabra exacta: no responde a nada más.
+    return None
+
 
 def _propuesta_accion(data, contenido):
     """Orden que propuso el modelo, con cita literal y sin preguntas."""
@@ -866,7 +960,7 @@ async def _pedir_confirmacion_staff(app, message, nombre):
     if not ok:
         return None
     try:
-        return await notifications.enviar_mensaje_ticket(
+        enviado = await notifications.enviar_mensaje_ticket(
             app["id"], getattr(message, "channel", None), _config, texto,
             "ANSWER", referencia=f"confirmar:{nombre}:{getattr(message, 'id', 0)}",
             reply_to=getattr(message, "id", None), bot=_bot,
@@ -874,6 +968,12 @@ async def _pedir_confirmacion_staff(app, message, nombre):
     except Exception as e:
         logger.warning("[AI] confirmacion_staff_error app=%s error=%s", app.get("id"), e)
         return None
+    _confirmaciones_pendientes[getattr(message.channel, "id", 0)] = {
+        "accion": nombre,
+        "staff_id": str(getattr(getattr(message, "author", None), "id", "")),
+        "expira": time.time() + _CONFIRMACION_TTL,
+    }
+    return enviado
 
 
 async def _responder_mencion(app, message):
@@ -886,6 +986,9 @@ async def _responder_mencion(app, message):
     staff = authors.es_staff(autor) if autor is not None else False
     if estado == "ARCHIVADO" and not staff:
         return None
+    pendiente = await _resolver_pendiente(app, message, staff, contenido)
+    if pendiente is not _CONTINUAR:
+        return pendiente
     if staff and authors.es_orden_de_blacklist(contenido):
         salida = await _blacklist_por_staff(app, message, contenido)
         if salida is not None:
@@ -910,7 +1013,9 @@ async def _responder_mencion(app, message):
         getattr(autor, "display_name", None) or getattr(autor, "name", None)
         if autor is not None else None
     )
-    contexto = _contexto_ticket(app)
+    contexto = _contexto_ticket(
+        app, guild=getattr(getattr(message, "channel", None), "guild", None)
+    )
     contexto_chat = dict(contexto)
     contexto_chat["preguntas_pendientes_del_postulante"] = contexto_chat.pop(
         "preguntas", []

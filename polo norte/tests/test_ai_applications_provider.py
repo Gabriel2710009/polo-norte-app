@@ -14,7 +14,7 @@ def analyze_sync(payload, config, system_prompt=None):
 
 
 CONFIG = {
-    "model": "nvidia/nemotron-3.5-bolt-e4b",
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
     "nvidia_endpoint": "https://integrate.api.nvidia.com/v1",
     "max_retries": 1,
     "request_timeout_seconds": 1,
@@ -209,8 +209,27 @@ class TestProveedor(unittest.TestCase):
             capturas["url"],
             "https://integrate.api.nvidia.com/v1/chat/completions",
         )
-        self.assertEqual(capturas["cuerpo"]["model"], "nvidia/nemotron-3.5-bolt-e4b")
+        self.assertEqual(capturas["cuerpo"]["model"], "nvidia/nemotron-3-ultra-550b-a55b")
         self.assertEqual(capturas["cuerpo"]["response_format"], {"type": "json_object"})
+        self.assertEqual(
+            capturas["cuerpo"]["chat_template_kwargs"],
+            {"enable_thinking": False},
+        )
+
+    def test_thinking_se_activa_por_config(self):
+        capturas = {}
+
+        def urlopen(req, timeout=None):
+            capturas["cuerpo"] = json.loads(req.data.decode("utf-8"))
+            return _respuesta("{}")
+
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake-key"}, clear=False), \
+             patch("urllib.request.urlopen", side_effect=urlopen):
+            analyze_sync({"mensajes": "x"}, dict(CONFIG, thinking_enabled=True))
+        self.assertEqual(
+            capturas["cuerpo"]["chat_template_kwargs"],
+            {"enable_thinking": True},
+        )
 
 
 if __name__ == "__main__":

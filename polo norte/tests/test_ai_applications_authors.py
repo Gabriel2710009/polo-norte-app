@@ -33,6 +33,7 @@ class Base(unittest.TestCase):
         self.bot.user.id = BOT_ID
         self._config_original = observer._config
         observer._config = dict(observer._config, analysis_enabled=False)
+        observer._confirmaciones_pendientes.clear()
 
         self._cat_original = None
 
@@ -74,6 +75,10 @@ class Base(unittest.TestCase):
                          return_value=[]),
             patch.object(observer.ai_applications_db, "ultima_decision",
                          return_value=None),
+            patch.object(observer.ai_applications_db, "obtener_eventos",
+                         return_value=[]),
+            patch.object(observer.ai_applications_db, "listar_acciones",
+                         return_value=[]),
         ]
         for p in self.parches:
             p.start()
@@ -82,6 +87,7 @@ class Base(unittest.TestCase):
         for p in reversed(self.parches):
             p.stop()
         observer._config = self._config_original
+        observer._confirmaciones_pendientes.clear()
         self.loop.close()
 
     def _run(self, coro):
@@ -378,6 +384,36 @@ class TestActivacionYDerivacion(Base):
                    new_callable=AsyncMock) as aplicar:
             self._procesar(mensaje, es_staff=True)
         aplicar.assert_not_awaited()
+
+    def test_mientras_espera_confirmacion_no_responde_otros_mensajes(self):
+        mensaje, chat = self._chat("mandalo a la lista negra", "blacklist")
+        aplicar = AsyncMock(return_value={
+            "creado": True, "es_member": True, "rol_ok": True,
+        })
+        with patch.object(observer.provider, "disponible", return_value=True), \
+             patch.object(observer.provider, "chat", new=chat), \
+             patch.object(observer, "_config",
+                          dict(observer._config, mode="live",
+                               actions_enabled=True)), \
+             patch("cogs.blacklist_cog.aplicar_blacklist", aplicar):
+            self._procesar(mensaje, es_staff=True)
+            self.assertEqual(len(self.respuestas), 1)
+
+            otro = self._mensaje(
+                self._autor(444, manage_roles=True), mencion=True,
+                contenido="hola",
+            )
+            self._procesar(otro, es_staff=True)
+            self.assertEqual(len(self.respuestas), 1)  # silencio
+
+            confirmacion = self._mensaje(
+                self._autor(444, manage_roles=True), mencion=True,
+                contenido="blacklist",
+            )
+            self._procesar(confirmacion, es_staff=True)
+        aplicar.assert_awaited_once()
+        self.assertEqual(len(self.respuestas), 2)  # confirmación + acuse
+        self.assertNotIn(5001, observer._confirmaciones_pendientes)
 
     def test_staff_ordena_blacklist_y_se_aplica(self):
         autor = self._autor(444, manage_roles=True)

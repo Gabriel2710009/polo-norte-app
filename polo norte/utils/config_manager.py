@@ -153,7 +153,7 @@ DEFAULT_AI_APPLICATIONS_CONFIG = {
     # Proveedor y modelo acordados. La API key se lee de NVIDIA_API_KEY,
     # nunca se guarda en esta configuración.
     "provider": "nvidia",
-    "model": "nvidia/nemotron-3.5-bolt-e4b",
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
     "nvidia_endpoint": "https://integrate.api.nvidia.com/v1",
     "prompt_version": "ai-apps-chat-v1",
     "request_timeout_seconds": 20,
@@ -162,11 +162,17 @@ DEFAULT_AI_APPLICATIONS_CONFIG = {
     "typing_enabled": True,
     "tools_enabled": True,
     "max_chat_tokens": 300,
-    "max_input_chars": 12000,
+    # Ultra tiene una ventana enorme; estos límites son solo de costo/latencia.
+    "max_input_chars": 60000,
+    "max_context_events": 300,
+    "max_context_messages": 200,
     "max_outbound_chars": 1200,
     "ack_enabled": True,
     "answers_enabled": True,
-    "max_output_tokens": 900,
+    # Ultra necesita margen para no truncar el JSON de análisis.
+    "max_output_tokens": 2000,
+    # Razonamiento previo: prioriza calidad (el dueño lo dejó prendido).
+    "thinking_enabled": True,
     "daily_call_budget": 200,
     # Requisitos objetivos del servidor (sin umbrales de puntaje).
     "min_age": 16,
