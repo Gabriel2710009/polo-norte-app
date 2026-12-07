@@ -42,6 +42,7 @@ _CONTEXTO = re.compile(
     r"contexto|qu[eé] sab[eé]s|resumen del ticket|en qu[eé] estoy|qu[eé] te pas[eé]",
     re.IGNORECASE,
 )
+_POR_QUE = re.compile(r"por\s*qu[eé]|motivo|raz[oó]n", re.IGNORECASE)
 _ANIMO = re.compile(
     r"c[oó]mo est[aá]s|c[oó]mo and[aá]s|qu[eé] tal|todo bien|how are you",
     re.IGNORECASE,
@@ -91,6 +92,10 @@ Devolvé SOLO un objeto JSON válido, sin markdown:
     "horario": {"value": string|null, "evidence": string|null}
   },
   "requirements": {
+    "edad": {"met": boolean|null, "evidence": string|null},
+    "antiguedad": {"met": boolean|null, "evidence": string|null},
+    "disponibilidad": {"met": boolean|null, "evidence": string|null},
+    "horario": {"met": boolean|null, "evidence": string|null},
     "roleplay": {"met": boolean|null, "evidence": string|null},
     "teamwork": {"met": boolean|null, "evidence": string|null}
   },
@@ -101,18 +106,34 @@ Devolvé SOLO un objeto JSON válido, sin markdown:
   "summary": string
 }
 
+Cada requisito lo evaluás vos: "met" solo puede ser true o false si citás
+evidencia literal extraída del mensaje del postulante; si no hay dato, null.
+El backend verifica que la evidencia exista antes de aceptar tu juicio.
+
 """ + tools.descripcion_para_prompt() + """
 Si necesitás leer el ticket, preguntar algo, derivar o pedir la aprobación,
 proponelo en "tool_calls". Vos no ejecutás nada: el backend decide.
 """
 
 
+_TIENE_CAMPOS = re.compile(r"→|\bEdad OOC\b|\bNombre IC\b", re.IGNORECASE)
+
+
 def es_solicitud_plantilla(texto):
-    return bool(_PLANTILLA.search(texto or ""))
+    """Pide la plantilla vacía. Una plantilla COMPLETA no es una solicitud."""
+    texto = texto or ""
+    if _TIENE_CAMPOS.search(texto):
+        return False
+    return bool(_PLANTILLA.search(texto))
 
 
 def es_saludo(texto):
     return bool(_SALUDO.search(texto or ""))
+
+
+def es_pregunta_motivo(texto):
+    """Pregunta por qué se derivó el ticket."""
+    return bool(_POR_QUE.search(texto or ""))
 
 
 def construir_payload(mensajes, campos_actuales=None, preguntas=None, config=None,
@@ -132,6 +153,12 @@ def construir_payload(mensajes, campos_actuales=None, preguntas=None, config=Non
 SYSTEM_CHAT_PROMPT = """Sos PoloLogs, una persona del equipo de Polo Norte que atiende tickets de postulación en Discord.
 Quien te habla puede ser staff, un usuario verificado o un tercero: NO es necesariamente el postulante.
 Nunca incorpores sus datos a la postulación ni cambies su estado.
+
+Regla de interlocutor:
+- El postulante es el dueño del ticket, NO necesariamente quien te escribe.
+- Si "categoria" es STAFF, hablale como encargado: nunca le pidas edad, horario, horas, cualidades ni ningún dato de la postulación.
+- Las "preguntas_pendientes_del_postulante" son del postulante: no se las preguntes al staff.
+- Si el staff pregunta por qué se derivó, respondé con "motivo_derivacion" (el motivo real registrado), no con las preguntas pendientes.
 
 Cómo respondés:
 - Como en un chat humano: cercano, breve y concreto. Nada de códigos internos como APPROVED, OBSERVANDO o HUMAN_REVIEW; traducilos a lenguaje normal.
@@ -249,6 +276,10 @@ def resumen_contexto(contexto):
     if preguntas:
         partes.append("Le pregunté: " + "; ".join(str(p) for p in preguntas[-3:]) + ".")
 
+    motivo = contexto.get("motivo_derivacion")
+    if motivo:
+        partes.append(f"Motivo de la derivación: {motivo}.")
+
     if not partes:
         partes.append("Todavía no me pasó datos de la postulación.")
     return " ".join(partes)
@@ -263,7 +294,7 @@ def fallback_reply(texto, config=None, interlocutor=None, contexto=None):
     es_staff = interlocutor.get("categoria") in ("STAFF", "ADMIN")
 
     if es_solicitud_plantilla(texto):
-        return f"Claro{saludo_nombre}, esta es la plantilla:\n" + PLANTILLA
+        return PLANTILLA
 
     if _ANIMO.search(texto or ""):
         if es_staff:
@@ -286,6 +317,13 @@ def fallback_reply(texto, config=None, interlocutor=None, contexto=None):
         return (
             f"Soy PoloLogs{saludo_nombre}, el que atiende los tickets de postulación "
             "de Polo Norte. ¿Vos quién sos?"
+        )
+
+    if _POR_QUE.search(texto or "") and (contexto or {}).get("motivo_derivacion"):
+        return (
+            f"Lo derivé por esto{saludo_nombre}: "
+            f"{(contexto or {}).get('motivo_derivacion')}. "
+            "Si querés, lo revisamos juntos."
         )
 
     if _CONTEXTO.search(texto or "") or (es_staff and _TICKET.search(texto or "")):

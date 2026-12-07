@@ -67,13 +67,13 @@ class AprobarConfigView(discord.ui.View):
         return embed
 
     async def editar_principal(self, embed: discord.Embed):
-        """Edita el mensaje del panel principal usando fetch_message."""
+        """Edita el panel principal sin GET /messages (PartialMessage)."""
         channel = self.client.get_channel(self.channel_id)
         if channel is None:
             logger.warning("Canal %s no encontrado para panel de aprobacion", self.channel_id)
             return
         try:
-            msg = await channel.fetch_message(self.message_id)
+            msg = channel.get_partial_message(self.message_id)
             await msg.edit(embed=embed, view=self)
         except (discord.NotFound, discord.Forbidden, discord.HTTPException):
             logger.exception("Error editando panel de aprobacion")

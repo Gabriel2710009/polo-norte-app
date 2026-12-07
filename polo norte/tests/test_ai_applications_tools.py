@@ -9,11 +9,12 @@ from services.ai_applications import tools
 
 class TestDefiniciones(unittest.TestCase):
 
-    def test_lista_cerrada_de_cinco(self):
+    def test_lista_cerrada(self):
         nombres = [d["name"] for d in tools.definiciones()]
         self.assertEqual(
             nombres,
-            ["get_ticket_context", "reply", "ask", "escalate", "approve_written"],
+            ["get_ticket_context", "get_ticket_history", "get_decision_status",
+             "reply", "ask", "escalate", "approve_written"],
         )
         self.assertEqual(tuple(nombres), tools.ALLOWLIST)
 
@@ -83,11 +84,15 @@ class TestEstado(unittest.TestCase):
         self.assertEqual(
             tools.motivo_rechazo("reply", app, {}), "ticket_bloqueado_o_archivado"
         )
-        self.assertIsNone(tools.motivo_rechazo("get_ticket_context", app, {}))
+        for nombre in ("get_ticket_context", "get_ticket_history",
+                       "get_decision_status"):
+            with self.subTest(nombre=nombre):
+                self.assertIsNone(tools.motivo_rechazo(nombre, app, {}))
 
     def test_pausado_no_permite_escrituras(self):
         app = {"state": "PAUSADO"}
         self.assertEqual(tools.motivo_rechazo("ask", app, {}), "ticket_pausado")
+        self.assertIsNone(tools.motivo_rechazo("get_ticket_history", app, {}))
 
     def test_aprobacion_requiere_acciones_habilitadas(self):
         app = {"state": "OBSERVANDO"}

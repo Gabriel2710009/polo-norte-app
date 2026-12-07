@@ -214,6 +214,24 @@ class TestJuicioIAVerificado(unittest.TestCase):
         preguntas = {p["field"] for p in res["questions"]}
         self.assertIn("cualidades", preguntas)
 
+    def test_la_ia_decide_horas_que_el_texto_no_interpreta(self):
+        campos = self._campos()
+        campos["disponibilidad_horas"] = {"normalized_value": "cinco horas"}
+        res = decision.evaluar(
+            campos, self.CONFIG, requirement_hints={"disponibilidad": True}
+        )
+        reglas = {r["rule"]: r["ok"] for r in res["rule_results"]}
+        self.assertTrue(reglas["disponibilidad"])
+
+    def test_la_ia_no_puede_saltar_un_numero_insuficiente(self):
+        campos = self._campos()
+        campos["disponibilidad_horas"] = {"normalized_value": "3 horas"}
+        res = decision.evaluar(
+            campos, self.CONFIG, requirement_hints={"disponibilidad": True}
+        )
+        reglas = {r["rule"]: r["ok"] for r in res["rule_results"]}
+        self.assertFalse(reglas["disponibilidad"])
+
 
 class TestDecision(unittest.TestCase):
 
@@ -323,6 +341,12 @@ class TestSeguridad(unittest.TestCase):
         self.assertTrue(flags["insult"])
         self.assertTrue(security.requiere_revision(flags))
         self.assertFalse(security.debe_bloquear(flags))
+
+    def test_insultos_coloquiales_dirigidos(self):
+        for texto in ("menudo gilipollas, tu y los entrevistadores",
+                      "CABRONAZO, staff"):
+            with self.subTest(texto=texto):
+                self.assertTrue(security.clasificar(texto)["insult"])
 
     def test_critica_legitima_no_es_insulto(self):
         flags = security.clasificar("No estoy de acuerdo con la evaluación, creo que es injusta")

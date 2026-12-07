@@ -218,11 +218,12 @@ class TestPanelSeguimiento(unittest.TestCase):
         cog.active_interviews[s.user_id] = s
         panel, channel = self._panel()
         msg = self._message_mock()
-        channel.fetch_message = AsyncMock(return_value=msg)
+        channel.get_partial_message = Mock(return_value=msg)
 
         result = asyncio_run(panel._refrescar())
 
         self.assertIs(result, msg)
+        channel.get_partial_message.assert_called_once_with(500)
         msg.edit.assert_awaited_once()
         embed = msg.edit.await_args.kwargs["embed"]
         self.assertIsNotNone(embed)
@@ -232,7 +233,7 @@ class TestPanelSeguimiento(unittest.TestCase):
         cog.active_interviews[s.user_id] = s
         panel, channel = self._panel()
         msg = self._message_mock()
-        channel.fetch_message = AsyncMock(return_value=msg)
+        channel.get_partial_message = Mock(return_value=msg)
 
         asyncio_run(panel._refrescar())
 
@@ -243,7 +244,9 @@ class TestPanelSeguimiento(unittest.TestCase):
         s = _sesion()
         cog.active_interviews[s.user_id] = s
         panel, channel = self._panel()
-        channel.fetch_message = AsyncMock(side_effect=discord.NotFound(Mock(), "x"))
+        msg = self._message_mock()
+        msg.edit = AsyncMock(side_effect=discord.NotFound(Mock(), "x"))
+        channel.get_partial_message = Mock(return_value=msg)
 
         asyncio_run(panel._refrescar())
 
@@ -253,7 +256,7 @@ class TestPanelSeguimiento(unittest.TestCase):
     def test_sesion_inexistente_muestra_final(self):
         panel, channel = self._panel()
         msg = self._message_mock()
-        channel.fetch_message = AsyncMock(return_value=msg)
+        channel.get_partial_message = Mock(return_value=msg)
         with patch.object(cog.entrevistas_db, "recuperar_sesion_entrevista", return_value=None):
             asyncio_run(panel._refrescar())
 
@@ -264,7 +267,7 @@ class TestPanelSeguimiento(unittest.TestCase):
         s = _sesion(estado=cog.ESTADO_FINALIZADA)
         panel, channel = self._panel()
         msg = self._message_mock()
-        channel.fetch_message = AsyncMock(return_value=msg)
+        channel.get_partial_message = Mock(return_value=msg)
         cog.active_panels[s.user_id] = panel
 
         asyncio_run(panel.actualizar_y_detener(s))

@@ -23,11 +23,10 @@ class TestAprobarConfigViewEditarPrincipal(unittest.TestCase):
         client = Mock()
         client.get_channel = Mock(return_value=channel)
         msg = msg or AsyncMock()
+        if raise_exc:
+            msg.edit = AsyncMock(side_effect=raise_exc)
         if channel is not None:
-            if raise_exc:
-                channel.fetch_message = AsyncMock(side_effect=raise_exc)
-            else:
-                channel.fetch_message = AsyncMock(return_value=msg)
+            channel.get_partial_message = Mock(return_value=msg)
         return cog.AprobarConfigView({"roles_asignar": [], "roles_eliminar": []}, 123, 456, client), msg
 
     def test_edita_mensaje_principal(self):
@@ -38,7 +37,7 @@ class TestAprobarConfigViewEditarPrincipal(unittest.TestCase):
 
         _await(view.editar_principal(embed))
 
-        channel.fetch_message.assert_awaited_once_with(456)
+        channel.get_partial_message.assert_called_once_with(456)
         msg.edit.assert_awaited_once()
 
     def test_canal_no_encontrado_no_edita(self):
@@ -49,9 +48,9 @@ class TestAprobarConfigViewEditarPrincipal(unittest.TestCase):
     def test_notfound_se_maneja(self):
         from discord import NotFound
         channel = Mock()
-        view, _ = self._view(channel=channel, raise_exc=NotFound(Mock(status=404), "not found"))
+        view, msg = self._view(channel=channel, raise_exc=NotFound(Mock(status=404), "not found"))
         _await(view.editar_principal(Mock()))
-        channel.fetch_message.assert_awaited_once_with(456)
+        msg.edit.assert_awaited_once()
 
 
 class TestRoleSelectViewConfirm(unittest.TestCase):

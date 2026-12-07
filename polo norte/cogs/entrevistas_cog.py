@@ -456,15 +456,8 @@ async def _obtener_mensaje_entrevista(
         )
         return None
 
-    try:
-        message = await channel.fetch_message(session.message_id)
-    except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-        logger.exception(
-            "No se pudo reconstruir el mensaje de la entrevista: user=%s",
-            session.user_id,
-        )
-        return None
-
+    # Sin GET /messages: PartialMessage permite editar y evita los 429.
+    message = channel.get_partial_message(session.message_id)
     session.message = message
     return message
 
@@ -2068,22 +2061,9 @@ class PanelSeguimiento:
             active_panels.pop(self.user_id, None)
             return None
 
-        try:
-            message = await channel.fetch_message(self.message_id)
-        except discord.NotFound:
-            logger.warning(
-                "[ENTREVISTA] Panel: mensaje %s no encontrado, deteniendo: user=%s",
-                self.message_id, self.user_id,
-            )
-            self._stop = True
-            active_panels.pop(self.user_id, None)
-            return None
-        except (discord.Forbidden, discord.HTTPException):
-            logger.exception(
-                "[ENTREVISTA] Panel: no se pudo obtener mensaje %s: user=%s",
-                self.message_id, self.user_id,
-            )
-            return None
+        # Sin GET /messages en cada refresco (1.5 s): el parcial edita igual.
+        # Si el mensaje no existe, .edit() lanza NotFound y se maneja abajo.
+        message = channel.get_partial_message(self.message_id)
 
         if session is None:
             session = _obtener_snapshot_sesion(self.user_id, self.client)

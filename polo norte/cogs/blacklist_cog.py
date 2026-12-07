@@ -36,6 +36,15 @@ ROL_AUTORIZADO_ID = 1307612928211554386
 # Persistido en PostgreSQL (tabla tickets_notificados) para sobrevivir reinicios.
 _tickets_notificados: set[int] = set()
 
+# Creador resuelto por canal (0 = no resoluble). Evita repetir history/audit
+# logs en cada mensaje cuando los overwrites no alcanzan.
+_creadores_resueltos: dict[int, int] = {}
+
+# Tickets ya verificados en esta sesión. La blacklist se comprueba al crear el
+# ticket (o en su primer mensaje si se perdió el evento), no en cada mensaje.
+# No se persiste: el startup_scan vuelve a cubrir los abiertos al reiniciar.
+_tickets_verificados: set[int] = set()
+
 logger_scanner = logging.getLogger("BlacklistScanner")
 
 
@@ -1049,34 +1058,40 @@ async def check_ticket_blacklist(
 
     logger_scanner.info("[%s] Verificando ticket %s", origen, channel.id)
 
-    usuario_id = _identificar_creador(channel, bot)
+    resuelto = _creadores_resueltos.get(channel.id)
+    if resuelto is not None:
+        usuario_id = resuelto or None
+    else:
+        usuario_id = _identificar_creador(channel, bot)
 
-    if not usuario_id:
-        logger_scanner.debug("[%s] Sin creador por overwrites, revisando historial", origen)
-        try:
-            async for msg in channel.history(limit=5, oldest_first=True):
-                if msg.author.id != bot.user.id:
-                    usuario_id = msg.author.id
-                    logger_scanner.debug("[%s] Creador inferido del historial: %s", origen, usuario_id)
-                    break
-        except Exception:
-            pass
+        if not usuario_id:
+            logger_scanner.debug("[%s] Sin creador por overwrites, revisando historial", origen)
+            try:
+                async for msg in channel.history(limit=5, oldest_first=True):
+                    if msg.author.id != bot.user.id:
+                        usuario_id = msg.author.id
+                        logger_scanner.debug("[%s] Creador inferido del historial: %s", origen, usuario_id)
+                        break
+            except Exception:
+                pass
 
-    if not usuario_id:
-        logger_scanner.debug("[%s] Sin creador por historial, consultando audit log", origen)
-        try:
-            async for entry in channel.guild.audit_logs(
-                action=discord.AuditLogAction.channel_create,
-                limit=5,
-            ):
-                if entry.target.id == channel.id:
-                    usuario_id = entry.user.id
-                    logger_scanner.debug("[%s] Creador inferido del audit log: %s", origen, usuario_id)
-                    break
-        except discord.Forbidden:
-            logger_scanner.debug("[%s] Sin permiso para audit log en guild %s", origen, channel.guild.id)
-        except Exception as e:
-            logger_scanner.debug("[%s] Error en audit log para %s: %s", origen, channel.id, e)
+        if not usuario_id:
+            logger_scanner.debug("[%s] Sin creador por historial, consultando audit log", origen)
+            try:
+                async for entry in channel.guild.audit_logs(
+                    action=discord.AuditLogAction.channel_create,
+                    limit=5,
+                ):
+                    if entry.target.id == channel.id:
+                        usuario_id = entry.user.id
+                        logger_scanner.debug("[%s] Creador inferido del audit log: %s", origen, usuario_id)
+                        break
+            except discord.Forbidden:
+                logger_scanner.debug("[%s] Sin permiso para audit log en guild %s", origen, channel.guild.id)
+            except Exception as e:
+                logger_scanner.debug("[%s] Error en audit log para %s: %s", origen, channel.id, e)
+        # Se cachea también el fracaso: el creador de un ticket no cambia.
+        _creadores_resueltos[channel.id] = usuario_id or 0
 
     if not usuario_id:
         logger_scanner.info("[%s] No se pudo identificar creador del ticket %s", origen, channel.id)
@@ -1201,6 +1216,8 @@ async def check_ticket_blacklist(
 
 
 async def _on_guild_channel_create(channel: discord.abc.GuildChannel, bot: commands.Bot):
+    if getattr(channel, "id", None) is not None:
+        _tickets_verificados.add(channel.id)
     await check_ticket_blacklist(channel, bot, origen="channel_create")
 
 
@@ -1219,6 +1236,7 @@ async def _on_guild_channel_update(before: discord.abc.GuildChannel, after: disc
         "channel_update: canal %s movido a categor\u00eda postulaciones (antes: %s)",
         after.id, before.category_id,
     )
+    _tickets_verificados.add(after.id)
     await check_ticket_blacklist(after, bot, origen="channel_update")
 
 
@@ -1252,6 +1270,9 @@ def _setup_ticket_fallback(bot: commands.Bot):
             return
         if _es_staff(message.author):
             return
+        if message.channel.id in _tickets_verificados:
+            return
+        _tickets_verificados.add(message.channel.id)
         await check_ticket_blacklist(message.channel, bot, origen="message_fallback")
     bot.add_listener(wrapper, "on_message")
 
@@ -1352,6 +1373,7 @@ async def scan_open_tickets(bot: commands.Bot):
                 continue
 
             total += 1
+            _tickets_verificados.add(channel.id)
             logger_scanner.info("Ticket encontrado: canal=%s guild=%s", channel.id, guild.id)
 
             try:

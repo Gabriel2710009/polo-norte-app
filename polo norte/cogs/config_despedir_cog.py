@@ -111,7 +111,7 @@ class ConfigDespedirView(discord.ui.View):
             logger.warning("Canal %s no encontrado para el panel de despedir", self.channel_id)
             return
         try:
-            mensaje = await channel.fetch_message(self.message_id)
+            mensaje = channel.get_partial_message(self.message_id)
             await mensaje.edit(embed=self.build_embed(), view=self)
         except (discord.NotFound, discord.Forbidden, discord.HTTPException):
             logger.exception("Error editando el panel de despedir")

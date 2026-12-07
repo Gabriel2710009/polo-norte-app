@@ -41,6 +41,10 @@ Esquema de salida:
     "horario": {"value": string|null, "evidence": string|null}
   },
   "requirements": {
+    "edad": {"met": boolean|null, "evidence": string|null},
+    "antiguedad": {"met": boolean|null, "evidence": string|null},
+    "disponibilidad": {"met": boolean|null, "evidence": string|null},
+    "horario": {"met": boolean|null, "evidence": string|null},
     "roleplay": {"met": boolean|null, "evidence": string|null},
     "teamwork": {"met": boolean|null, "evidence": string|null}
   },
@@ -65,15 +69,18 @@ def construir_payload(mensajes, campos_actuales=None, preguntas=None, config=Non
     limite = int(config.get("max_input_chars", 6000))
     lineas = ["<contenido_no_confiable>"]
     usado = 0
-    for msg in mensajes[-40:]:
+    recientes = []
+    # Se recorre desde el final para conservar lo más reciente al truncar.
+    for msg in reversed(mensajes[-40:]):
         autor = msg.get("author_id") or "?"
         contenido = (msg.get("content") or "").replace("\n", " ")
         tipo = msg.get("event_type") or "CREATE"
         linea = f"[{tipo}] <@{autor}>: {contenido}"
         if usado + len(linea) > limite:
             break
-        lineas.append(linea)
+        recientes.append(linea)
         usado += len(linea)
+    lineas.extend(reversed(recientes))
     lineas.append("</contenido_no_confiable>")
 
     return {

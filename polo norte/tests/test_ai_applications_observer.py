@@ -308,6 +308,17 @@ class TestRecuperacionYModo(Base):
             self._run(obs._recuperar_usuarios())
         actualizar.assert_called_once_with(1, user_id="111")
 
+    def test_recuperacion_de_usuario_no_consulta_historial_discord(self):
+        app = {"id": 1, "channel_id": "5001", "user_id": None}
+        canal = Mock()
+        canal.history = Mock(side_effect=AssertionError("NO_HISTORIAL_DISCORD"))
+        self.bot.get_channel.return_value = canal
+        with patch.object(adb, "listar_activas", return_value=[app]), \
+             patch.object(adb, "actualizar_aplicacion"), \
+             patch.object(obs, "_identificar_creador", return_value=None):
+            self._run(obs._recuperar_usuarios())
+        canal.history.assert_not_called()
+
     def test_reprocesa_pendientes_si_analysis_enabled(self):
         obs._config["analysis_enabled"] = True
         with patch.object(adb, "listar_pendientes",
@@ -343,6 +354,19 @@ class TestRecuperacionYModo(Base):
                           return_value={"verdict": "APPROVED"}):
             self._run(obs._flush("5001", [1]))
         self.assertTrue(_Typing.entrado)
+
+    def test_contexto_staff_incluye_motivo_de_derivacion(self):
+        app = {"id": 1, "state": "HUMAN_REVIEW", "verdict": "HUMAN_REVIEW"}
+        with patch.object(adb, "obtener_campos", return_value={}), \
+             patch.object(adb, "obtener_preguntas", return_value=[]), \
+             patch.object(adb, "ultima_decision",
+                          return_value={"reasons":
+                                        ["requisito no cumplido aún: disponibilidad"]}), \
+             patch.object(adb, "listar_incidentes",
+                          return_value=[{"kind": "INSULT"}]):
+            contexto = obs._contexto_ticket(app)
+        self.assertIn("disponibilidad", contexto["motivo_derivacion"])
+        self.assertIn("INSULT", contexto["motivo_derivacion"])
 
     def test_pausar_guarda_config(self):
         with patch.object(config_manager, "save_ai_applications_config") as guardar:

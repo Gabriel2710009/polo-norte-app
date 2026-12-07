@@ -10,11 +10,15 @@ MAX_TOOL_CALLS = 2
 
 ALLOWLIST = (
     "get_ticket_context",
+    "get_ticket_history",
+    "get_decision_status",
     "reply",
     "ask",
     "escalate",
     "approve_written",
 )
+
+_LECTURA = ("get_ticket_context", "get_ticket_history", "get_decision_status")
 
 _ESCRIBEN = ("reply", "ask", "escalate", "approve_written")
 
@@ -24,6 +28,23 @@ _DEFINICIONES = (
         "description": (
             "Lee el estado actual del ticket: datos ya recibidos del "
             "postulante, preguntas hechas y veredicto del backend."
+        ),
+        "arguments": {},
+    },
+    {
+        "name": "get_ticket_history",
+        "description": (
+            "Lee el historial completo registrado del ticket (hasta 200 "
+            "eventos), útil si el contexto provisto quedó truncado."
+        ),
+        "arguments": {},
+    },
+    {
+        "name": "get_decision_status",
+        "description": (
+            "Lee la última decisión del backend: veredicto, motivos, reglas "
+            "incumplidas e incidentes abiertos. Sirve para explicar una "
+            "derivación sin inventar."
         ),
         "arguments": {},
     },
@@ -102,6 +123,8 @@ def descripcion_para_prompt():
     lineas = [
         "Herramientas disponibles (lista cerrada):",
         "- get_ticket_context: {}",
+        "- get_ticket_history: {}",
+        "- get_decision_status: {}",
         "- reply: {\"text\": string}",
         "- ask: {\"text\": string}",
         "- escalate: {\"reason\": string}",
@@ -165,7 +188,7 @@ def motivo_rechazo(nombre, app, config):
     """Motivos por los que una herramienta no puede ejecutarse ahora."""
     if nombre not in ALLOWLIST:
         return "herramienta_no_permitida"
-    if nombre == "get_ticket_context":
+    if nombre in _LECTURA:
         # Leer el contexto no modifica nada: se permite incluso en pausa.
         return None
     estado = (app or {}).get("state")

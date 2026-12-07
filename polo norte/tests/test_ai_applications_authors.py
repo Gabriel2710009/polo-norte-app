@@ -31,6 +31,8 @@ class Base(unittest.TestCase):
         self.notificar_logs = AsyncMock()
         self.bot = Mock()
         self.bot.user.id = BOT_ID
+        self._config_original = observer._config
+        observer._config = dict(observer._config, analysis_enabled=False)
 
         self._cat_original = None
 
@@ -70,6 +72,8 @@ class Base(unittest.TestCase):
                          return_value={}),
             patch.object(observer.ai_applications_db, "obtener_preguntas",
                          return_value=[]),
+            patch.object(observer.ai_applications_db, "ultima_decision",
+                         return_value=None),
         ]
         for p in self.parches:
             p.start()
@@ -77,6 +81,7 @@ class Base(unittest.TestCase):
     def tearDown(self):
         for p in reversed(self.parches):
             p.stop()
+        observer._config = self._config_original
         self.loop.close()
 
     def _run(self, coro):
@@ -293,6 +298,84 @@ class TestActivacionYDerivacion(Base):
         self.assertIn("edad", texto)
         self.assertIn("¿Tu horario?", texto)
         self.assertNotIn("OBSERVANDO", texto)
+        self.assertEqual(self.eventos, [])
+
+    def _contexto_derivado(self):
+        return [
+            patch.object(observer, "_app_del_canal",
+                         return_value=dict(APP, state="HUMAN_REVIEW",
+                                           verdict="HUMAN_REVIEW")),
+            patch.object(observer.ai_applications_db, "ultima_decision",
+                         return_value={"reasons":
+                                       ["incidente de seguridad: INSULT"]}),
+            patch.object(observer.ai_applications_db, "listar_incidentes",
+                         return_value=[{"kind": "INSULT"}]),
+            patch.object(observer.ai_applications_db, "obtener_campos",
+                         return_value={}),
+            patch.object(observer.ai_applications_db, "obtener_preguntas",
+                         return_value=[{"question_text": "¿Tu horario?",
+                                        "answered_at": None}]),
+        ]
+
+    def test_staff_en_revision_recibe_motivo_real_y_no_las_preguntas_del_postulante(self):
+        observer._config["analysis_enabled"] = True
+        mensaje = self._mensaje(
+            self._autor(444, manage_roles=True), mencion=True,
+            contenido="¿por qué lo derivaste?",
+        )
+        chat = AsyncMock(return_value={
+            "ok": True, "error": None, "reply": "Te pregunto por tu horario."
+        })
+        parches = self._contexto_derivado() + [
+            patch.object(observer.provider, "disponible", return_value=True),
+            patch.object(observer.provider, "chat", new=chat),
+        ]
+        for p in parches:
+            p.start()
+        try:
+            self._procesar(mensaje, es_staff=True)
+        finally:
+            for p in reversed(parches):
+                p.stop()
+        chat.assert_not_awaited()
+        texto = self.respuestas[0]["texto"]
+        self.assertIn("INSULT", texto)
+        self.assertNotIn("¿Tu horario?", texto)
+
+    def test_staff_en_revision_payload_no_es_postulante(self):
+        observer._config["analysis_enabled"] = True
+        mensaje = self._mensaje(
+            self._autor(444, manage_roles=True), mencion=True,
+            contenido="¿cómo va el ticket?",
+        )
+        chat = AsyncMock(return_value={
+            "ok": True, "error": None, "reply": "Sigue en revisión."
+        })
+        parches = self._contexto_derivado() + [
+            patch.object(observer.provider, "disponible", return_value=True),
+            patch.object(observer.provider, "chat", new=chat),
+        ]
+        for p in parches:
+            p.start()
+        try:
+            self._procesar(mensaje, es_staff=True)
+        finally:
+            for p in reversed(parches):
+                p.stop()
+        payload = chat.call_args.args[0]
+        self.assertEqual(payload["interlocutor"]["categoria"], "STAFF")
+        self.assertFalse(payload["interlocutor"]["es_postulante"])
+        self.assertIn("preguntas_pendientes_del_postulante", payload["contexto"])
+        self.assertNotIn("preguntas", payload["contexto"])
+        self.assertIn("INSULT", payload["contexto"]["motivo_derivacion"])
+
+    def test_tercero_en_revision_no_recibe_respuesta(self):
+        app = dict(APP, state="HUMAN_REVIEW", verdict="HUMAN_REVIEW")
+        with patch.object(observer, "_app_del_canal", return_value=app):
+            self._procesar(
+                self._mensaje(self._autor(555), mencion=True), es_staff=False
+            )
+        self.assertEqual(self.respuestas, [])
         self.assertEqual(self.eventos, [])
 
     def test_staff_con_mencion_usa_respuesta_de_la_ia(self):

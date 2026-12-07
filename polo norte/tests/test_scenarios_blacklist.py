@@ -1,4 +1,4 @@
-import os
+﻿import os
 import sys
 import asyncio
 import unittest
@@ -22,6 +22,7 @@ class TestCheckTicketBlacklist(unittest.TestCase):
 
     def setUp(self):
         blacklist_cog._tickets_notificados.clear()
+        blacklist_cog._creadores_resueltos.clear()
         self._cat_id_original = blacklist_cog.POSTULACIONES_CATEGORY_ID
         blacklist_cog.POSTULACIONES_CATEGORY_ID = 9999
 
@@ -37,6 +38,8 @@ class TestCheckTicketBlacklist(unittest.TestCase):
 
     def tearDown(self):
         blacklist_cog.POSTULACIONES_CATEGORY_ID = self._cat_id_original
+        blacklist_cog._creadores_resueltos.clear()
+        blacklist_cog._tickets_verificados.clear()
 
     def _run(self, coro):
         return self.loop.run_until_complete(coro)
@@ -81,6 +84,38 @@ class TestCheckTicketBlacklist(unittest.TestCase):
                         )
                         self.assertFalse(ok)
                         notify.assert_not_called()
+
+    def test_fallback_verifica_solo_una_vez_por_ticket(self):
+        blacklist_cog._tickets_verificados.clear()
+        mensaje = Mock()
+        mensaje.author.id = 111
+        mensaje.channel = self.canal
+        with patch("services.ai_applications.observer.observe_message",
+                   new_callable=AsyncMock), \
+             patch("cogs.blacklist_cog._es_staff", return_value=False), \
+             patch("cogs.blacklist_cog.check_ticket_blacklist",
+                   new_callable=AsyncMock) as check:
+            blacklist_cog._setup_ticket_fallback(self.bot)
+            wrapper = self.bot.add_listener.call_args.args[0]
+            self._run(wrapper(mensaje))
+            self._run(wrapper(mensaje))
+        check.assert_awaited_once()
+
+    def test_cachea_creador_y_no_repite_historial(self):
+        with patch("cogs.blacklist_cog._identificar_creador", return_value=None):
+            with patch.object(self.canal, "history") as mock_hist:
+                mock_hist.return_value.__aiter__.return_value = iter([])
+                with patch.object(self.canal.guild, "audit_logs") as mock_audit:
+                    mock_audit.return_value.__aiter__.return_value = iter([])
+                    with patch("cogs.blacklist_cog._notificar_blacklist", new_callable=AsyncMock):
+                        for _ in range(2):
+                            self._run(
+                                blacklist_cog.check_ticket_blacklist(
+                                    self.canal, self.bot, origen="test"
+                                )
+                            )
+        self.assertEqual(mock_hist.call_count, 1)
+        self.assertEqual(mock_audit.call_count, 1)
 
     def test_no_notifica_sin_creador(self):
         with patch("cogs.blacklist_cog._identificar_creador", return_value=None):

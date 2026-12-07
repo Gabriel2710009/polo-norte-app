@@ -831,12 +831,19 @@ def listar_acciones(application_id):
 
 
 def obtener_eventos(application_id, limite=60):
+    """Últimos `limite` eventos, en orden cronológico.
+
+    Se corta desde el final: en un ticket largo importan los mensajes
+    recientes, no los primeros.
+    """
     conn = _get_conn()
     cur = conn.cursor()
     try:
         cur.execute(
-            f"SELECT * FROM {_TABLE_EVENTS} WHERE application_id = %s "
-            "ORDER BY occurred_at, id LIMIT %s",
+            f"SELECT * FROM ("
+            f"  SELECT * FROM {_TABLE_EVENTS} WHERE application_id = %s "
+            "   ORDER BY occurred_at DESC, id DESC LIMIT %s"
+            ") AS recientes ORDER BY occurred_at, id",
             (application_id, limite),
         )
         return _rows_to_list(cur)

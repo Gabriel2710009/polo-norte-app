@@ -167,9 +167,14 @@ class TestPipeline(Base):
         self.assertEqual(primera["verdict"], "NEEDS_INFORMATION")
         # Se registran como máximo max_clarifications (3) preguntas por ronda.
         self.assertEqual(len(self.preguntas), 3)
+        # Una ronda con varias preguntas consume UN intento, no tres.
+        self.assertEqual(self.app.get("clarification_attempts"), 1)
         total = len(self.preguntas)
         self._run(pipeline.procesar(1, CONFIG))
-        self.assertEqual(len(self.preguntas), total)
+        pares = [(p["field_key"], p["question_text"]) for p in self.preguntas]
+        self.assertEqual(len(pares), len(set(pares)))
+        self.assertGreaterEqual(len(self.preguntas), total)
+        self.assertEqual(self.app.get("clarification_attempts"), 2)
 
     def test_tope_de_tres_aclaraciones_deriva(self):
         self.app["clarification_attempts"] = 3
@@ -347,6 +352,59 @@ class TestPipeline(Base):
         )
         self.assertEqual(hints, {"teamwork": True})
 
+    def test_hint_de_ia_de_horas_con_evidencia_real(self):
+        hints = pipeline._verificar_hints(
+            {"disponibilidad": {"met": True,
+                                "evidence": "10 horas semanales"}},
+            "Disponibilidad: 10 horas semanales",
+        )
+        self.assertEqual(hints, {"disponibilidad": True})
+
+    def test_preguntas_de_la_ia_tienen_prioridad(self):
+        config = dict(CONFIG, mode="live", analysis_enabled=True)
+        self.eventos = [self._evento("hola")]
+        resultado = {
+            "reply": None,
+            "fields": {k: {"value": None, "evidence": None}
+                       for k in extraction.CAMPOS},
+            "requirements": {},
+            "issues": [],
+            "questions": [{"field": "horario",
+                           "text": "¿Sos de España o de Latam?"}],
+            "security_flags": {"injection": False, "insult": False},
+        }
+        with patch.object(pipeline.provider, "disponible", return_value=True), \
+             patch.object(pipeline.provider, "analyze", new_callable=AsyncMock,
+                          return_value={"ok": True, "data": resultado}):
+            self._run(pipeline.procesar(1, config))
+        horario = [p for p in self.preguntas if p["field_key"] == "horario"]
+        self.assertEqual(len(horario), 1)
+        self.assertEqual(horario[0]["question_text"],
+                         "¿Sos de España o de Latam?")
+
+    def test_reply_de_la_ia_con_pregunta_no_se_duplica(self):
+        config = dict(CONFIG, mode="live", analysis_enabled=True)
+        self.eventos = [self._evento("Edad OOC: 20")]
+        pregunta = "¿Cuántos días llevás en el servidor?"
+        resultado = {
+            "reply": f"Gracias. {pregunta}",
+            "fields": {k: {"value": None, "evidence": None}
+                       for k in extraction.CAMPOS},
+            "requirements": {},
+            "issues": [],
+            "questions": [{"field": "tiempo_servidor", "text": pregunta}],
+            "security_flags": {"injection": False, "insult": False},
+        }
+        with patch.object(pipeline.provider, "disponible", return_value=True), \
+             patch.object(pipeline.provider, "analyze", new_callable=AsyncMock,
+                          return_value={"ok": True, "data": resultado}):
+            self._run(pipeline.procesar(1, config))
+        mensajes = [a for a in self.acciones
+                    if a["type"] == "SEND_TICKET_MESSAGE"
+                    and "QUESTION" in a["clave"]]
+        self.assertEqual(mensajes[0]["payload"], resultado["reply"])
+        self.assertNotIn("Para continuar, necesito", mensajes[0]["payload"])
+
     def test_hint_de_ia_sin_evidencia_real_se_ignora(self):
         self.eventos = [self._evento("Edad OOC: 20")]
         resultado = {
@@ -367,6 +425,46 @@ class TestPipeline(Base):
             self._run(pipeline.procesar(1, dict(CONFIG, mode="live",
                                                analysis_enabled=True)))
         self.assertEqual(evaluar.call_args.kwargs["requirement_hints"], {})
+
+    def test_herramienta_get_decision_status_devuelve_motivos_reales(self):
+        config = dict(CONFIG, mode="live", analysis_enabled=True)
+        self.eventos = [self._evento("Edad OOC: 20")]
+        resultado = {
+            "reply": None,
+            "tool_calls": [{"name": "get_decision_status", "arguments": {}}],
+            "fields": {k: {"value": None, "evidence": None}
+                       for k in extraction.CAMPOS},
+            "issues": [], "questions": [],
+            "security_flags": {"injection": False, "insult": False},
+        }
+        with patch.object(pipeline.provider, "disponible", return_value=True), \
+             patch.object(pipeline.provider, "analyze", new_callable=AsyncMock,
+                          return_value={"ok": True, "data": resultado}), \
+             patch.object(pipeline.db, "listar_incidentes",
+                          return_value=[{"kind": "INSULT"}]):
+            res = self._run(pipeline.procesar(1, config))
+        llamada = res["herramientas"][0]
+        self.assertEqual(llamada["name"], "get_decision_status")
+        self.assertEqual(llamada["decision"]["incidentes_abiertos"], ["INSULT"])
+        self.assertTrue(llamada["decision"]["reglas_incumplidas"])
+
+    def test_herramienta_get_ticket_history_lee_la_db(self):
+        config = dict(CONFIG, mode="live", analysis_enabled=True)
+        self.eventos = [self._evento("hola")]
+        resultado = {
+            "reply": None,
+            "tool_calls": [{"name": "get_ticket_history", "arguments": {}}],
+            "fields": {k: {"value": None, "evidence": None}
+                       for k in extraction.CAMPOS},
+            "issues": [], "questions": [],
+            "security_flags": {"injection": False, "insult": False},
+        }
+        with patch.object(pipeline.provider, "disponible", return_value=True), \
+             patch.object(pipeline.provider, "analyze", new_callable=AsyncMock,
+                          return_value={"ok": True, "data": resultado}):
+            res = self._run(pipeline.procesar(1, config))
+        historial = res["herramientas"][0]["historial"]
+        self.assertEqual(historial[0]["contenido"], "hola")
 
     def test_herramienta_reply_del_modelo_se_ejecuta(self):
         config = dict(CONFIG, mode="live", analysis_enabled=True)
@@ -493,13 +591,19 @@ class TestPipeline(Base):
     def test_solicitud_de_plantilla_entrega_texto_exacto(self):
         config = dict(CONFIG, mode="live", analysis_enabled=True)
         self.eventos = [self._evento("¿me pasas la plantilla?")]
-        res = self._run(pipeline.procesar(1, config))
+        with patch.object(pipeline.provider, "disponible", return_value=True), \
+             patch.object(pipeline.provider, "analyze", new_callable=AsyncMock,
+                          side_effect=AssertionError("NO_LLAMAR_MODELO_PLANTILLA")) as analizar:
+            res = self._run(pipeline.procesar(1, config))
+        analizar.assert_not_awaited()
         mensajes = [a for a in self.acciones if a["type"] == "SEND_TICKET_MESSAGE"]
         propositos = [a["clave"].split(":")[3] for a in mensajes]
-        texto = [a for a in mensajes if "REPLY" in a["clave"]][0]["payload"]
-        self.assertEqual(texto, conversation.PLANTILLA)
-        self.assertNotIn("ESCALATION", propositos)
+        self.assertEqual(len(mensajes), 1)
+        self.assertEqual(mensajes[0]["payload"], conversation.PLANTILLA)
+        self.assertEqual(propositos, ["REPLY"])
         self.assertNotIn("QUESTIONS", res.get("mensajes", {}))
+        self.assertEqual(res.get("preguntas", []), [])
+        self.assertEqual(self.preguntas, [])
         self.assertEqual(self.app.get("clarification_attempts", 0), 0)
 
     def test_fallos_repetidos_del_proveedor_derivan(self):

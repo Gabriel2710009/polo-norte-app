@@ -10,6 +10,7 @@ Este módulo NO llama a ningún modelo, NO envía mensajes a postulantes y NO
 ejecuta acciones sobre Discord (roles, canales ni aprobaciones).
 """
 
+import json
 import logging
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -450,8 +451,7 @@ def _identificar_creador(channel, bot=None):
 
 
 async def _recuperar_usuarios():
-    """Tras un reinicio, recupera el postulante de tickets sin user_id."""
-    bot_id = getattr(getattr(_bot, "user", None), "id", None)
+    """Tras un reinicio, recupera el postulante sin consultar historial HTTP."""
     for app in ai_applications_db.listar_activas():
         if app.get("user_id"):
             continue
@@ -461,16 +461,8 @@ async def _recuperar_usuarios():
             canal = None
         if canal is None:
             continue
+        # Solo datos ya cacheados; nunca GET /messages que puedan recibir 429.
         usuario = _identificar_creador(canal)
-        if not usuario:
-            try:
-                async for mensaje in canal.history(limit=5, oldest_first=True):
-                    autor_id = getattr(mensaje.author, "id", None)
-                    if autor_id and autor_id != bot_id:
-                        usuario = autor_id
-                        break
-            except Exception:
-                usuario = None
         if usuario:
             ai_applications_db.actualizar_aplicacion(
                 app["id"], user_id=str(usuario)
@@ -490,14 +482,11 @@ async def _es_respuesta_al_bot(message, bot=None):
         return False
     original = getattr(referencia, "resolved", None)
     if original is None:
-        canal = getattr(message, "channel", None)
+        # Solo caché: nunca un GET /messages (genera 429 y satura el gateway).
         mensaje_id = getattr(referencia, "message_id", None)
-        if canal is None or mensaje_id is None or not hasattr(canal, "fetch_message"):
+        if mensaje_id is None or not hasattr(bot, "get_message"):
             return False
-        try:
-            original = await canal.fetch_message(mensaje_id)
-        except Exception:
-            return False
+        original = bot.get_message(mensaje_id)
     return getattr(getattr(original, "author", None), "id", None) == bot_id
 
 
@@ -605,13 +594,47 @@ async def reanudar_ticket(app, autor_id, message, canal=None, confirmado=True,
         return False
 
 
+def _motivo_derivacion(app):
+    """Motivo real de la derivación (decisión + incidentes), sin inventarlo."""
+    motivos = []
+    try:
+        decision = ai_applications_db.ultima_decision(app["id"])
+    except Exception as e:
+        decision = None
+        logger.debug("[AI] sin_ultima_decision app=%s error=%s", app.get("id"), e)
+    razones = (decision or {}).get("reasons") or []
+    if isinstance(razones, str):
+        try:
+            razones = json.loads(razones)
+        except ValueError:
+            razones = [razones]
+    motivos.extend(str(r) for r in razones if r)
+    try:
+        incidentes = ai_applications_db.listar_incidentes(
+            app["id"], solo_abiertos=True
+        )
+    except Exception:
+        incidentes = []
+    for inc in incidentes or []:
+        kind = inc.get("kind")
+        if kind:
+            motivos.append(f"incidente de seguridad: {kind}")
+    return "; ".join(dict.fromkeys(motivos))
+
+
 def _contexto_ticket(app):
     """Contexto operativo del ticket para staff, sin datos internos."""
+    estado = app.get("state") or "OBSERVANDO"
     contexto = {
-        "estado": app.get("state") or "OBSERVANDO",
+        "estado": estado,
         "veredicto": app.get("verdict") or "sin definir",
         "campos": {},
         "preguntas": [],
+        "motivo_derivacion": (
+            _motivo_derivacion(app)
+            if estado in ("HUMAN_REVIEW", "PAUSADO", "BLOQUEADO")
+            else ""
+        ),
     }
     try:
         campos = ai_applications_db.obtener_campos(app["id"])
@@ -634,25 +657,52 @@ def _contexto_ticket(app):
 async def _responder_mencion(app, message):
     """Respuesta puntual a un tercero que mencionó al bot. No toca el estado."""
     contenido = (getattr(message, "content", "") or "").strip()
-    if not contenido or app.get("state") in ("BLOQUEADO", "ARCHIVADO"):
+    estado = app.get("state")
+    if not contenido or estado in ("BLOQUEADO", "ARCHIVADO"):
         return None
     autor = getattr(message, "author", None)
     staff = authors.es_staff(autor) if autor is not None else False
+    if estado in ("HUMAN_REVIEW", "PAUSADO") and not staff:
+        # Derivado: el postulante y los terceros quedan en pausa hasta que un
+        # encargado reanude. El staff sigue recibiendo respuestas.
+        logger.info(
+            "[AI] mencion_ignorada_por_pausa app=%s autor=%s estado=%s",
+            app.get("id"), getattr(autor, "id", None), estado,
+        )
+        return None
     nombre = (
         getattr(autor, "display_name", None) or getattr(autor, "name", None)
         if autor is not None else None
     )
     contexto = _contexto_ticket(app)
+    contexto_chat = dict(contexto)
+    contexto_chat["preguntas_pendientes_del_postulante"] = contexto_chat.pop(
+        "preguntas", []
+    )
     texto = None
-    if _config.get("analysis_enabled", False) and provider.disponible(_config):
+    pedir_plantilla = conversation.es_solicitud_plantilla(contenido)
+    motivo = contexto.get("motivo_derivacion")
+    if pedir_plantilla:
+        # La plantilla no necesita proveedor y debe salir sin introducción.
+        texto = conversation.PLANTILLA
+    elif staff and motivo and conversation.es_pregunta_motivo(contenido):
+        # "¿Por qué derivó?" se responde con el motivo real registrado,
+        # nunca con las preguntas pendientes del postulante.
+        texto = conversation.fallback_reply(
+            contenido, _config,
+            interlocutor={"nombre": nombre, "categoria": "STAFF"},
+            contexto=contexto,
+        )
+    elif _config.get("analysis_enabled", False) and provider.disponible(_config):
         respuesta = await provider.chat(
             {
                 "interlocutor": {
                     "nombre": nombre,
                     "es_staff": staff,
                     "es_postulante": False,
+                    "categoria": "STAFF" if staff else "TERCERO",
                 },
-                "contexto": contexto,
+                "contexto": contexto_chat,
                 "mensaje": contenido[:1500],
             },
             _config,
@@ -827,14 +877,10 @@ async def on_raw_message_edit(payload):
     if channel is None:
         return
 
-    mensaje = None
-    try:
-        mensaje = await channel.fetch_message(payload.message_id)
-    except Exception as e:
-        logger.debug("[AI] raw_edit_fetch_failed message=%s error=%s",
-                     payload.message_id, e)
-    if mensaje is None:
-        mensaje = _mensaje_raw(payload, channel)
+    # Sin fetch HTTP: el payload trae contenido y, si existe, autor/miembro.
+    # Si no hay autor, `clasificar` lo ignora (fail closed) en vez de arriesgar
+    # un GET que puede ser rate-limited.
+    mensaje = _mensaje_raw(payload, channel)
     if mensaje is None:
         return
     await _tratar_autor(mensaje, "UPDATE", _bot)

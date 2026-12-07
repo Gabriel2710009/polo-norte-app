@@ -24,7 +24,14 @@ _PATRONES_DUDOSOS = [
 ]
 
 _PATRONES_INSULTO = [
-    re.compile(r"\b(?:idiota|imb[eé]cil|est[uú]pido|subnormal|retrasado|in[uú]til|basura|escoria|puto|puta|hijo de puta|maric[oó]n)\b", re.I),
+    re.compile(
+        r"\b(?:idiota|imb[eé]cil|est[uú]pido|subnormal|retrasado|"
+        r"in[uú]til|basura|escoria|puto|puta|hijo de puta|maric[oó]n|"
+        r"gilipollas|capullo|cabr[oó]n|cabrona|cabronazo|tarado|"
+        r"pendejo|boludo|pelotudo|forro|sorete|huev[oó]n|we[oó]n|"
+        r"culiao|ojete|zopenco)\b",
+        re.I,
+    ),
     re.compile(r"\b(?:mate|muere|muerte|matar|quemar|hundir)\b", re.I),
 ]
 

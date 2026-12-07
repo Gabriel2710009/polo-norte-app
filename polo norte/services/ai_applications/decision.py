@@ -66,6 +66,23 @@ def _horas_por_apertura(texto):
     return duraciones
 
 
+def _juicio_ia(hint, valor, minimo):
+    """Combina el juicio de la IA (con evidencia) y el número interpretado.
+
+    La IA decide cuando hay evidencia verificada; un número claramente por
+    debajo del mínimo sigue vetando, para no aprobar un dato imposible.
+    """
+    if hint is True:
+        if valor is not None and valor < minimo:
+            return False, f"IA dijo cumple pero {valor} < mínimo {minimo}"
+        return True, "evaluado por IA con evidencia verificada"
+    if hint is False:
+        return False, "la IA no acreditó el requisito con evidencia"
+    if valor is None:
+        return None, "no interpretable"
+    return valor >= minimo, f"valor={valor} minimo={minimo}"
+
+
 def evaluar(campos, config, blacklist_encontrado=False, issues=None,
             security_flags=None, requirement_hints=None):
     """Devuelve veredicto, motivos, resultados de reglas y preguntas."""
@@ -76,6 +93,7 @@ def evaluar(campos, config, blacklist_encontrado=False, issues=None,
     reglas = []
     faltantes = []
     preguntas = []
+    hints = requirement_hints or {}
 
     def regla(nombre, ok, detalle, ambiguo=False):
         reglas.append({"rule": nombre, "ok": bool(ok), "detail": detalle})
@@ -101,38 +119,46 @@ def evaluar(campos, config, blacklist_encontrado=False, issues=None,
     # 2. Requisitos objetivos. El incumplimiento nunca se rechaza: se deriva.
     edad = _numero(snap.get("edad_ooc", ""))
     if snap.get("edad_ooc"):
-        if edad is None:
+        ok, detalle = _juicio_ia(hints.get("edad"), edad, min_age)
+        if ok is None:
             regla("edad", False, "edad no interpretable")
             preguntas.append({"field": "edad_ooc", "text": "¿Cuál es tu edad exacta?"})
         else:
-            regla("edad", edad >= min_age, f"edad={edad} minimo={min_age}")
+            regla("edad", ok, detalle)
 
     dias = _dias(snap.get("tiempo_servidor", ""))
     if snap.get("tiempo_servidor"):
-        if dias is None:
+        ok, detalle = _juicio_ia(hints.get("antiguedad"), dias, min_dias)
+        if ok is None:
             regla("antiguedad", False, "antiguedad no interpretable")
             preguntas.append({
                 "field": "tiempo_servidor",
                 "text": "¿Cuántos días llevas en el servidor?",
             })
         else:
-            regla("antiguedad", dias >= min_dias, f"dias={dias} minimo={min_dias}")
+            regla("antiguedad", ok, detalle)
 
     horas = _numero(snap.get("disponibilidad_horas", ""))
     if snap.get("disponibilidad_horas"):
-        if horas is None:
+        ok, detalle = _juicio_ia(hints.get("disponibilidad"), horas, min_horas)
+        if ok is None:
             regla("disponibilidad", False, "horas no interpretables")
             preguntas.append({
                 "field": "disponibilidad_horas",
                 "text": "¿Cuántas horas semanales puedes dedicar?",
             })
         else:
-            regla("disponibilidad", horas >= min_horas,
-                  f"horas={horas} minimo={min_horas}")
+            regla("disponibilidad", ok, detalle)
 
     if snap.get("horario"):
         region = snap["horario"]
-        if not re.search(r"espa[nñ]a|spain|latino|latam", region, re.IGNORECASE):
+        hint_region = hints.get("horario")
+        region_ok = (
+            hint_region if hint_region is not None else bool(
+                re.search(r"espa[nñ]a|spain|latino|latam", region, re.IGNORECASE)
+            )
+        )
+        if not region_ok:
             regla("region_horario", False, "zona horaria no identificada")
             preguntas.append({
                 "field": "horario",
@@ -151,7 +177,6 @@ def evaluar(campos, config, blacklist_encontrado=False, issues=None,
         regla("horas_por_apertura", False, "sin horario")
 
     cualidades = snap.get("cualidades", "")
-    hints = requirement_hints or {}
     if cualidades:
         if config.get("require_roleplay_experience", True):
             # La IA puede evaluar el requisito, pero el backend solo acepta su

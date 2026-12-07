@@ -162,7 +162,7 @@ DEFAULT_AI_APPLICATIONS_CONFIG = {
     "typing_enabled": True,
     "tools_enabled": True,
     "max_chat_tokens": 300,
-    "max_input_chars": 6000,
+    "max_input_chars": 12000,
     "max_outbound_chars": 1200,
     "ack_enabled": True,
     "answers_enabled": True,

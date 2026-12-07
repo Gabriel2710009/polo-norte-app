@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import discord
 
-from services.ai_applications import actions, messages, notifications
+from services.ai_applications import actions, conversation, messages, notifications, observer
 
 LIVE = {
     "mode": "live", "enabled": True, "actions_enabled": True,
@@ -174,6 +174,33 @@ class TestRespuestasVinculadas(Base):
             self._enviar(proposito="ACK")
         self.original.reply.assert_not_awaited()
         self.canal.send.assert_not_awaited()
+
+
+class TestPlantillaEnMencion(unittest.TestCase):
+
+    def test_plantilla_exacta_sin_proveedor_ni_texto_extra(self):
+        loop = asyncio.new_event_loop()
+        mensaje = Mock(content="¿me pasas la plantilla?", id=100,
+                       channel=Mock(), author=None)
+        app = {"id": 1, "state": "OBSERVANDO"}
+        enviar = AsyncMock(return_value={"status": "SIMULADO"})
+        chat = AsyncMock(side_effect=AssertionError("NO_LLAMAR_MODELO_PLANTILLA"))
+        try:
+            with patch.object(observer, "_contexto_ticket", return_value={}), \
+                 patch.object(observer, "_config", {"analysis_enabled": True}), \
+                 patch.object(observer.provider, "disponible", return_value=True), \
+                 patch.object(observer.provider, "chat", chat), \
+                 patch.object(observer.notifications, "enviar_mensaje_ticket", enviar):
+                resultado = loop.run_until_complete(
+                    observer._responder_mencion(app, mensaje)
+                )
+        finally:
+            loop.close()
+        self.assertEqual(resultado, {"status": "SIMULADO"})
+        chat.assert_not_awaited()
+        self.assertEqual(enviar.call_args.args[3], conversation.PLANTILLA)
+        self.assertEqual(len(enviar.call_args.args), 5)
+        self.assertEqual(enviar.call_args.args[4], "ANSWER")
 
 
 if __name__ == "__main__":

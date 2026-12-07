@@ -96,12 +96,17 @@ def _coincide(evidencia, texto):
     return presentes / len(palabras) >= 0.6
 
 
+REQUISITOS_CON_JUICIO_IA = (
+    "edad", "antiguedad", "disponibilidad", "horario", "roleplay", "teamwork",
+)
+
+
 def _verificar_hints(requirements, texto):
     """Acepta el juicio de la IA si su evidencia está respaldada por el texto."""
     salida = {}
     if not isinstance(requirements, dict):
         return salida
-    for clave in ("roleplay", "teamwork"):
+    for clave in REQUISITOS_CON_JUICIO_IA:
         item = requirements.get(clave)
         if not isinstance(item, dict):
             continue
@@ -109,6 +114,34 @@ def _verificar_hints(requirements, texto):
         evidencia = str(item.get("evidence") or "").strip()
         if met in (True, False) and evidencia and _coincide(evidencia, texto):
             salida[clave] = bool(met)
+    return salida
+
+
+def _preguntas_modelo(resultado):
+    """Preguntas que propuso la IA, saneadas y sin campos vacíos."""
+    salida = []
+    for pregunta in resultado.get("questions") or []:
+        if not isinstance(pregunta, dict):
+            continue
+        campo = str(pregunta.get("field") or "").strip()
+        texto = str(pregunta.get("text") or "").strip()
+        if campo and texto:
+            salida.append({"field": campo, "text": texto})
+    return salida
+
+
+def _combinar_preguntas(prioritarias, alternativas, limite):
+    """Prefiere las preguntas de la IA y completa con las del backend."""
+    salida = []
+    vistos = set()
+    for pregunta in list(prioritarias) + list(alternativas):
+        campo = pregunta.get("field")
+        if not campo or campo in vistos:
+            continue
+        vistos.add(campo)
+        salida.append(pregunta)
+        if len(salida) >= limite:
+            break
     return salida
 
 
@@ -160,6 +193,9 @@ async def procesar(application_id, config, bot=None, channel=None):
         db.obtener_eventos(application_id, limite=60)
     )
     texto = _texto_eventos(eventos)
+    con_contenido = [e for e in eventos if (e.get("content") or "").strip()]
+    ultimo_contenido = con_contenido[-1].get("content", "") if con_contenido else ""
+    pedir_plantilla = conversation.es_solicitud_plantilla(ultimo_contenido)
     original_id = str(eventos[-1].get("message_id")) if eventos else None
     clasificacion = security.clasificar(texto)
     preguntas_previas = db.obtener_preguntas(application_id)
@@ -210,6 +246,7 @@ async def procesar(application_id, config, bot=None, channel=None):
         config.get("analysis_enabled", False)
         and modo == "live"
         and provider.disponible(config)
+        and not pedir_plantilla
     )
     fallos_proveedor = int(app.get("provider_failures") or 0)
     if usar_modelo:
@@ -341,13 +378,17 @@ async def procesar(application_id, config, bot=None, channel=None):
             "preguntas": [p.get("question_text") for p in preguntas_previas],
         }
         texto_reply = resultado.get("reply")
-        if not texto_reply:
+        if pedir_plantilla:
+            texto_reply = conversation.PLANTILLA
+        elif not texto_reply:
             texto_reply = conversation.fallback_reply(
                 ultimo, config, interlocutor=interlocutor, contexto=contexto
             ) or conversation.respuesta_estado(contexto)
         # Informar una aprobación ya validada es seguro; ninguna acción se
-        # ejecuta en esta rama.
-        proposito = "RESULT_APPROVED" if contexto["veredicto"] == "APPROVED" else "REPLY"
+        # ejecuta en esta rama. Una plantilla pedida nunca añade otro texto.
+        proposito = "RESULT_APPROVED" if (
+            contexto["veredicto"] == "APPROVED" and not pedir_plantilla
+        ) else "REPLY"
         aprobada = proposito == "RESULT_APPROVED"
         ok, razon = messages.validar_mensaje(texto_reply, proposito, config, aprobada)
         if not ok:
@@ -414,18 +455,23 @@ async def procesar(application_id, config, bot=None, channel=None):
                     "herramientas": salida}
 
     salientes = {}
-    con_contenido = [e for e in eventos if (e.get("content") or "").strip()]
-    ultimo_contenido = con_contenido[-1].get("content", "") if con_contenido else ""
 
     intentos = int(app.get("clarification_attempts") or 0)
     limite = int(config.get("max_clarifications", 3))
-    nuevas = _nuevas_preguntas(res, preguntas_previas)
+    cupo = max(0, limite - intentos)
+    preguntas_ia = _nuevas_preguntas(
+        {"questions": _preguntas_modelo(resultado)}, preguntas_previas
+    )
+    # La IA elige qué preguntar; el backend solo completa y limita rondas.
+    nuevas = _combinar_preguntas(
+        preguntas_ia, _nuevas_preguntas(res, preguntas_previas), cupo
+    ) if cupo else []
 
     # Una sola respuesta conversacional por intervención: saludo, plantilla,
     # respuesta del modelo o FAQ determinista. Nunca ACK + respuesta duplicada.
     reply_texto = None
     if res["verdict"] not in ("APPROVED", "HUMAN_REVIEW"):
-        if conversation.es_solicitud_plantilla(ultimo_contenido):
+        if pedir_plantilla:
             reply_texto = conversation.PLANTILLA
         else:
             reply_texto = resultado.get("reply")
@@ -452,7 +498,11 @@ async def procesar(application_id, config, bot=None, channel=None):
         )
 
     # Preguntas: como máximo las configuradas, sin repetir y sin rechazo.
-    if res["verdict"] == "HUMAN_REVIEW" or not nuevas or intentos >= limite:
+    # Pedir la plantilla no es una aclaración ni consume intentos.
+    derivar = res["verdict"] == "HUMAN_REVIEW" or (
+        not pedir_plantilla and (not nuevas or intentos >= limite)
+    )
+    if derivar:
         db.actualizar_aplicacion(application_id, state="HUMAN_REVIEW")
         # No se revela al postulante un motivo sensible (blacklist) ni un
         # incidente de seguridad; el aviso va solo al supervisor.
@@ -471,7 +521,7 @@ async def procesar(application_id, config, bot=None, channel=None):
 
     # Un único mensaje con todas las aclaraciones (y el acuse de recibo),
     # para que Discord no lo trate como spam.
-    seleccionadas = nuevas[:limite - intentos]
+    seleccionadas = [] if pedir_plantilla else nuevas[:limite - intentos]
     enviadas = []
     for pregunta in seleccionadas:
         pid = db.registrar_pregunta(
@@ -480,11 +530,8 @@ async def procesar(application_id, config, bot=None, channel=None):
         if pid is not None:
             enviadas.append({"field": pregunta["field"], "text": pregunta["text"], "pid": pid})
 
-    es_social = (
-        conversation.es_saludo(ultimo_contenido)
-        or conversation.es_solicitud_plantilla(ultimo_contenido)
-    )
-    if es_social and reply_texto and enviadas:
+    es_social = conversation.es_saludo(ultimo_contenido) or pedir_plantilla
+    if es_social and reply_texto and (enviadas or pedir_plantilla):
         # Saludos y plantillas no consumen intentos de aclaración.
         ok, razon = messages.validar_mensaje(reply_texto, "REPLY", config)
         if ok:
@@ -496,14 +543,19 @@ async def procesar(application_id, config, bot=None, channel=None):
                 "mensajes": salientes, "omitir_preguntas": True}
 
     if enviadas:
-        # Un solo mensaje: lo que dijo la IA + las preguntas concretas del
-        # backend, para que el postulante siempre sepa qué falta.
-        final = messages.compose_followup(reply_texto, enviadas)
-        ok, razon = messages.validar_mensaje(final, "QUESTION", config)
-        if not ok:
-            logger.warning("[AI] followup_rechazado razon=%s", razon)
-            final = messages.compose_questions(ultimo_contenido, enviadas)
+        # Si la IA ya formuló sus preguntas en el reply, no se duplican.
+        final = None
+        if reply_texto and "?" in reply_texto and preguntas_ia:
+            ok, razon = messages.validar_mensaje(reply_texto, "QUESTION", config)
+            if ok:
+                final = reply_texto
+        if final is None:
+            final = messages.compose_followup(reply_texto, enviadas)
             ok, razon = messages.validar_mensaje(final, "QUESTION", config)
+            if not ok:
+                logger.warning("[AI] followup_rechazado razon=%s", razon)
+                final = messages.compose_questions(ultimo_contenido, enviadas)
+                ok, razon = messages.validar_mensaje(final, "QUESTION", config)
         if ok:
             estado = await _hablar(
                 application_id, channel, config, final, "QUESTION",
@@ -527,8 +579,10 @@ async def procesar(application_id, config, bot=None, channel=None):
         else:
             logger.warning("[AI] reply_rechazado razon=%s", razon)
 
+    # Un intento por RONDA de aclaración, no por pregunta: dos preguntas en
+    # un mismo mensaje no consumen dos de los tres intentos.
     db.actualizar_aplicacion(
-        application_id, clarification_attempts=intentos + len(enviadas)
+        application_id, clarification_attempts=intentos + (1 if enviadas else 0)
     )
     return {
         "verdict": res["verdict"], "origen": origen,
@@ -636,6 +690,7 @@ async def _ejecutar_herramientas(application_id, llamadas, app, res, config,
     salida = []
     intentos = int(app.get("clarification_attempts") or 0)
     limite = int(config.get("max_clarifications", 3))
+    pidio_aclaracion = False
 
     for llamada in llamadas:
         nombre = llamada["name"]
@@ -656,6 +711,53 @@ async def _ejecutar_herramientas(application_id, llamadas, app, res, config,
                     "campos": extraction.snapshot(campos),
                     "preguntas": [
                         p.get("question_text") for p in preguntas_previas
+                    ],
+                },
+            })
+            continue
+
+        if nombre == "get_ticket_history":
+            try:
+                historial = db.obtener_eventos(application_id, limite=200)
+            except Exception as e:
+                logger.warning("[AI] historial_no_disponible app=%s error=%s",
+                               application_id, e)
+                historial = []
+            salida.append({
+                "name": nombre,
+                "status": "OK",
+                "historial": [
+                    {
+                        "message_id": e.get("message_id"),
+                        "event_type": e.get("event_type"),
+                        "contenido": (e.get("content") or "")[:500],
+                    }
+                    for e in historial
+                ],
+            })
+            continue
+
+        if nombre == "get_decision_status":
+            try:
+                incidentes = db.listar_incidentes(
+                    application_id, solo_abiertos=True
+                )
+            except Exception:
+                incidentes = []
+            por_regla = {}
+            for r in res.get("rule_results") or []:
+                por_regla[r.get("rule")] = bool(r.get("ok"))
+            salida.append({
+                "name": nombre,
+                "status": "OK",
+                "decision": {
+                    "veredicto": res.get("verdict"),
+                    "motivos": res.get("reasons") or [],
+                    "reglas_incumplidas": [
+                        k for k, ok in por_regla.items() if not ok
+                    ],
+                    "incidentes_abiertos": [
+                        i.get("kind") for i in incidentes
                     ],
                 },
             })
@@ -683,7 +785,7 @@ async def _ejecutar_herramientas(application_id, llamadas, app, res, config,
                 application_id, channel, config, args["text"], "QUESTION",
                 reply_to=original_id, bot=bot,
             )
-            intentos += 1
+            pidio_aclaracion = True
             salida.append({"name": nombre, "status": estado.get("status")})
         elif nombre == "escalate":
             db.actualizar_aplicacion(application_id, state="HUMAN_REVIEW")
@@ -707,7 +809,9 @@ async def _ejecutar_herramientas(application_id, llamadas, app, res, config,
                            "resultado": resultado})
             break
 
+    # Igual que en la ruta determinista: una ronda de preguntas = un intento.
     db.actualizar_aplicacion(
-        application_id, clarification_attempts=intentos
+        application_id,
+        clarification_attempts=intentos + (1 if pidio_aclaracion else 0),
     )
     return salida

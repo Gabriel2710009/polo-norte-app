@@ -39,7 +39,7 @@ def _view(panel="expulsar", config=None):
     config = config if config is not None else _config()
     mensaje = AsyncMock()
     channel = Mock()
-    channel.fetch_message = AsyncMock(return_value=mensaje)
+    channel.get_partial_message = Mock(return_value=mensaje)
     client = Mock()
     client.get_channel = Mock(return_value=channel)
     view = cog.ConfigDespedirView(config, panel, 123, 456, client)
@@ -82,7 +82,7 @@ class TestBuildEmbed(unittest.TestCase):
     def test_editar_principal(self):
         view, _, channel, mensaje = _view()
         _await(view.editar_principal())
-        channel.fetch_message.assert_awaited_once_with(456)
+        channel.get_partial_message.assert_called_once_with(456)
         mensaje.edit.assert_awaited_once()
 
 
