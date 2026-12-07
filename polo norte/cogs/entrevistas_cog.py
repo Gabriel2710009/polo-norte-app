@@ -1107,13 +1107,13 @@ async def _recuperar_sesion(
             "user=%s autor=%s session=%s",
             session.user_id, interaction.user.id, session.session_id,
         )
-        if interaction.user.id != session.staff_id:
+        if not isinstance(interaction.user, discord.Member) or not tiene_permiso_entrevista(interaction.user):
             await interaction.response.send_message(
                 "No ten\u00e9s permisos para controlar esta entrevista.",
                 ephemeral=True,
             )
             logger.info(
-                "[ENTREVISTA] Recuperaci\u00f3n denegada (no es el entrevistador): "
+                "[ENTREVISTA] Recuperaci\u00f3n denegada (sin permiso): "
                 "user=%s staff=%s autor=%s session=%s",
                 session.user_id, session.staff_id, interaction.user.id, session.session_id,
             )
@@ -1121,16 +1121,9 @@ async def _recuperar_sesion(
 
         existente = active_interviews.get(session.user_id)
         if existente is not None and existente.estado == ESTADO_ACTIVA:
-            await interaction.response.send_message(
-                "Este usuario ya tiene una entrevista en curso con interfaz activa.",
-                ephemeral=True,
-            )
-            logger.info(
-                "[ENTREVISTA] Recuperaci\u00f3n denegada (ya hay interfaz activa): "
-                "user=%s session=%s",
-                session.user_id, session.session_id,
-            )
-            return False
+            # Toma de control: se reutiliza la sesión viva para que la vista
+            # anterior quede invalidada al reasignar el dueño.
+            session = existente
 
         try:
             datos_frescos = entrevistas_db.recuperar_sesion_entrevista(str(session.user_id))
@@ -1153,7 +1146,10 @@ async def _recuperar_sesion(
         estado_actual = datos_frescos.get("estado", "")
         if (
             estado_actual not in ESTADOS_RECUPERABLES
-            or str(session.staff_id) != datos_frescos.get("staff_id")
+            or (
+                datos_frescos.get("session_id")
+                and str(session.session_id) != str(datos_frescos.get("session_id"))
+            )
         ):
             await interaction.response.send_message(
                 "Esta entrevista ya no puede recuperarse.",
@@ -1166,6 +1162,15 @@ async def _recuperar_sesion(
             )
             return False
 
+        staff_anterior = session.staff_id
+        if staff_anterior != interaction.user.id:
+            session.staff_id = interaction.user.id
+            logger.info(
+                "[ENTREVISTA] Toma de control: user=%s staff_anterior=%s "
+                "staff_nuevo=%s session=%s",
+                session.user_id, staff_anterior, session.staff_id,
+                session.session_id,
+            )
         estado_previo = session.estado
         session.client = interaction.client
         session.estado = ESTADO_ACTIVA
@@ -1215,6 +1220,7 @@ async def _recuperar_sesion(
                 "user=%s session=%s",
                 session.user_id, session.session_id,
             )
+            session.staff_id = staff_anterior
             session.estado = estado_previo
             _persistir_sesion(session)
             return False
@@ -1254,7 +1260,7 @@ class RecuperarSesionView(View):
     @discord.ui.button(label="Descartar y empezar de nuevo", style=discord.ButtonStyle.danger)
     async def descartar(self, interaction: discord.Interaction, button: discord.ui.Button):
         async with _get_recovery_lock(self.session.user_id):
-            if interaction.user.id != self.session.staff_id:
+            if not isinstance(interaction.user, discord.Member) or not tiene_permiso_entrevista(interaction.user):
                 await interaction.response.send_message(
                     "No ten\u00e9s permisos para descartar esta entrevista.",
                     ephemeral=True,
@@ -1608,7 +1614,11 @@ async def preguntas(interaction: discord.Interaction, usuario: discord.Member):
 
     if usuario.id in active_interviews:
         await interaction.response.send_message(
-            "\u274c Este usuario ya tiene una entrevista en curso. Finalizala antes de iniciar otra.",
+            content=(
+                f"\u26a0\ufe0f {usuario.mention} tiene una entrevista activa.\n"
+                "Pod\u00e9s tomar el control o descartarla:"
+            ),
+            view=RecuperarSesionView(active_interviews[usuario.id], usuario),
             ephemeral=True,
         )
         return
@@ -1622,13 +1632,6 @@ async def preguntas(interaction: discord.Interaction, usuario: discord.Member):
     if sesion_persistida:
         estado_db = sesion_persistida.get("estado", "")
         if estado_db in ESTADOS_RECUPERABLES:
-            if str(interaction.user.id) != sesion_persistida.get("staff_id"):
-                await interaction.response.send_message(
-                    "\u274c Este usuario tiene una entrevista en curso iniciada por otro miembro del staff.\n"
-                    "Solo esa persona puede recuperarla.",
-                    ephemeral=True,
-                )
-                return
             sesion_recuperable = _datos_a_session(sesion_persistida, interaction.client)
             logger.info(
                 "[ENTREVISTA] Mostrando opciones de recuperaci\u00f3n: "
@@ -1780,15 +1783,6 @@ async def recuperar_entrevista(interaction: discord.Interaction, usuario: discor
         )
         return
 
-    if usuario.id in active_interviews:
-        sesion_viva = active_interviews[usuario.id]
-        if sesion_viva.estado == ESTADO_ACTIVA:
-            await interaction.response.send_message(
-                "Este usuario ya tiene una entrevista en curso con interfaz activa.",
-                ephemeral=True,
-            )
-            return
-
     try:
         datos = entrevistas_db.recuperar_sesion_entrevista(str(usuario.id))
     except Exception as e:
@@ -1799,13 +1793,6 @@ async def recuperar_entrevista(interaction: discord.Interaction, usuario: discor
     if not datos or datos.get("estado") not in ESTADOS_RECUPERABLES:
         await interaction.response.send_message(
             "No hay ninguna entrevista recuperable para este usuario.",
-            ephemeral=True,
-        )
-        return
-
-    if str(interaction.user.id) != datos.get("staff_id"):
-        await interaction.response.send_message(
-            "Esta entrevista fue iniciada por otro miembro del staff. Solo esa persona puede recuperarla.",
             ephemeral=True,
         )
         return

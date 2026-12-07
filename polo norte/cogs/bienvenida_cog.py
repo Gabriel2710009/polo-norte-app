@@ -1,4 +1,7 @@
 import logging
+import re
+import time
+
 import discord
 from discord import app_commands
 from utils import config_manager
@@ -6,6 +9,14 @@ from services import log_actions
 from services.aprobar import _tiene_permiso, ROL_AUTORIZADO_ID
 
 logger = logging.getLogger("Bienvenida")
+
+# Canal nuevo en esta categoría -> el primer mensaje se responde con la
+# bienvenida configurada por /config_bienvenida.
+AUTO_WELCOME_CATEGORY_ID = 1307135109132189766
+_PENDIENTE_TTL = 30 * 60
+_canales_pendientes = {}
+
+_MENCION_RE = re.compile(r"<@!?(\d+)>")
 
 
 class BienvenidaModal(discord.ui.Modal, title="Editar mensaje de bienvenida"):
@@ -93,7 +104,90 @@ async def bienvenida(interaction: discord.Interaction, usuario: discord.Member =
     )
 
 
+def _limpiar_pendientes():
+    ahora = time.time()
+    for canal_id, creado in list(_canales_pendientes.items()):
+        if ahora - creado > _PENDIENTE_TTL:
+            _canales_pendientes.pop(canal_id, None)
+            logger.info("Bienvenida automática expirada para canal %s", canal_id)
+
+
+def _resolver_creador(message):
+    """El @ del primer mensaje (Ticket Tool) identifica al creador."""
+    for mencion in getattr(message, "mentions", None) or []:
+        if not getattr(mencion, "bot", False):
+            return mencion
+    guild = getattr(message, "guild", None)
+    get_member = getattr(guild, "get_member", None)
+    if not callable(get_member):
+        return None
+    for uid in _MENCION_RE.findall(getattr(message, "content", "") or ""):
+        miembro = get_member(int(uid))
+        if miembro is not None and not getattr(miembro, "bot", False):
+            return miembro
+    return None
+
+
+async def _enviar_bienvenida(canal, creador):
+    config = config_manager.load_bienvenida_config()
+    mensaje = (config.get("mensaje") or "").strip()
+    if not mensaje:
+        logger.warning(
+            "Bienvenida automática sin mensaje configurado en %s", canal.id
+        )
+        return False
+    content = f"{creador.mention}\n\n{mensaje}" if creador is not None else mensaje
+    try:
+        await canal.send(content)
+    except Exception as e:
+        logger.warning(
+            "No se pudo enviar la bienvenida automática en %s: %s", canal.id, e
+        )
+        return False
+    logger.info(
+        "Bienvenida automática enviada en %s (creador=%s)",
+        canal.id, getattr(creador, "id", None),
+    )
+    return True
+
+
+async def _on_channel_create(channel):
+    _limpiar_pendientes()
+    if not isinstance(channel, discord.TextChannel):
+        return
+    if getattr(channel, "category_id", None) != AUTO_WELCOME_CATEGORY_ID:
+        return
+    _canales_pendientes[channel.id] = time.time()
+    logger.info("Canal %s listo para bienvenida automática", channel.id)
+
+
+async def _on_message(message, bot):
+    _limpiar_pendientes()
+    canal = getattr(message, "channel", None)
+    canal_id = getattr(canal, "id", None)
+    if canal_id not in _canales_pendientes:
+        return
+    autor_id = getattr(getattr(message, "author", None), "id", None)
+    if autor_id is not None and autor_id == getattr(getattr(bot, "user", None), "id", None):
+        return
+    _canales_pendientes.pop(canal_id, None)
+    await _enviar_bienvenida(canal, _resolver_creador(message))
+
+
 async def setup(bot):
     bot.tree.add_command(config_bienvenida)
     bot.tree.add_command(bienvenida)
-    logger.info("Comandos /config_bienvenida y /bienvenida registrados")
+
+    async def on_channel_create(channel):
+        await _on_channel_create(channel)
+
+    async def on_message(message):
+        await _on_message(message, bot)
+
+    bot.add_listener(on_channel_create, "on_guild_channel_create")
+    bot.add_listener(on_message, "on_message")
+    logger.info(
+        "Comandos /config_bienvenida y /bienvenida registrados; "
+        "bienvenida automática activa en categoría %s",
+        AUTO_WELCOME_CATEGORY_ID,
+    )
