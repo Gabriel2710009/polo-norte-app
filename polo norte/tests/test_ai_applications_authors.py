@@ -440,8 +440,8 @@ class TestActivacionYDerivacion(Base):
 
     def test_orden_de_rechazar_y_renombrar_canal(self):
         mensaje, chat = self._chat(
-            "Rechaza la entrevista, y cambiale el nombre a test-closed",
-            "rechazar", nombre_canal="test-closed",
+            "Rechaza la postu y cambia el ticket a, test-completado",
+            "rechazar", nombre_canal="test-completado",
         )
         mensaje.channel.name = "ticket-123"
         mensaje.channel.edit = AsyncMock()
@@ -455,7 +455,7 @@ class TestActivacionYDerivacion(Base):
                           return_value={"rol": {"status": "SIMULADO"}}) as rechazar:
             self._procesar(mensaje, es_staff=True)
         mensaje.channel.edit.assert_awaited_once_with(
-            name="test-closed", reason="Orden de staff"
+            name="test-completado", reason="Orden de staff"
         )
         rechazar.assert_awaited_once()
         self.assertTrue(any(
@@ -477,6 +477,39 @@ class TestActivacionYDerivacion(Base):
             self._procesar(mensaje, es_staff=True)
         self.assertTrue(any(
             "No pude renombrar el canal" in r["texto"] for r in self.respuestas
+        ))
+
+    def test_contexto_reciente_se_incluye_en_payload(self):
+        mensaje, chat = self._chat("quitalo", "ninguna")
+        recientes = [
+            {"content": "hola", "author_id": "999"},
+            {"content": "mis datos", "author_id": str(POSTULANTE)},
+            {"content": "blacklist al pibe", "author_id": "444"},
+        ]
+        with patch.object(observer.provider, "disponible", return_value=True), \
+             patch.object(observer.provider, "chat", new=chat), \
+             patch.object(observer.ai_applications_db, "obtener_eventos",
+                          return_value=recientes):
+            self._procesar(mensaje, es_staff=True)
+        payload = chat.call_args.args[0]
+        autores = [m["autor"] for m in payload["conversacion_reciente"]]
+        self.assertEqual(autores, ["PoloLogs", "Postulante", "Otro"])
+
+    def test_modelo_puede_proponer_unblacklist_por_contexto(self):
+        mensaje, chat = self._chat("quitalo", "unblacklist")
+        quitar = AsyncMock(return_value={
+            "eliminado": True, "tenia_rol": False, "rol_ok": True,
+        })
+        with patch.object(observer.provider, "disponible", return_value=True), \
+             patch.object(observer.provider, "chat", new=chat), \
+             patch.object(observer, "_config",
+                          dict(observer._config, mode="live",
+                               actions_enabled=True)), \
+             patch("cogs.blacklist_cog.quitar_blacklist", quitar):
+            self._procesar(mensaje, es_staff=True)
+        quitar.assert_awaited_once()
+        self.assertTrue(any(
+            "registro quedó retirado" in r["texto"] for r in self.respuestas
         ))
 
     def test_propuesta_del_modelo_ignorada_si_es_pregunta(self):
@@ -559,6 +592,26 @@ class TestActivacionYDerivacion(Base):
         self.assertTrue(any(
             "registro quedó aplicado" in r["texto"] for r in self.respuestas
         ))
+
+    def test_staff_ordena_blacklist_en_ticket_archivado(self):
+        autor = self._autor(444, manage_roles=True)
+        mensaje = self._mensaje(
+            autor, mencion=True, contenido="Blacklist al pibe por prueba"
+        )
+        mensaje.channel.guild.get_member = Mock(
+            return_value=Mock(id=int(POSTULANTE))
+        )
+        aplicar = AsyncMock(return_value={
+            "creado": True, "es_member": True, "rol_ok": True,
+        })
+        with patch.object(observer, "_config",
+                          dict(observer._config, mode="live",
+                               actions_enabled=True)), \
+             patch.object(observer, "_app_del_canal",
+                          return_value=dict(APP, state="ARCHIVADO")), \
+             patch("cogs.blacklist_cog.aplicar_blacklist", aplicar):
+            self._procesar(mensaje, es_staff=True)
+        aplicar.assert_awaited_once()
 
     def test_staff_ordena_desblacklist_y_se_ejecuta(self):
         mensaje = self._mensaje(

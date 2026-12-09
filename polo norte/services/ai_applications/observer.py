@@ -704,6 +704,32 @@ def _contexto_ticket(app, guild=None):
     return contexto
 
 
+def _conversacion_reciente(app, limite=10):
+    """Últimos mensajes del ticket para resolver referencias ("quitalo")."""
+    try:
+        eventos = ai_applications_db.obtener_eventos(app["id"], limite=limite)
+    except Exception as e:
+        logger.debug(
+            "[AI] sin_conversacion_reciente app=%s error=%s", app.get("id"), e
+        )
+        return []
+    bot_id = str(getattr(getattr(_bot, "user", None), "id", ""))
+    salida = []
+    for evento in eventos[-limite:]:
+        contenido = (evento.get("content") or "").strip()
+        if not contenido:
+            continue
+        autor = str(evento.get("author_id") or "")
+        if autor == bot_id:
+            quien = "PoloLogs"
+        elif autor == str(app.get("user_id")):
+            quien = "Postulante"
+        else:
+            quien = "Otro"
+        salida.append({"autor": quien, "texto": contenido[:300]})
+    return salida
+
+
 def _invalidar_etapa_escrita(app, motivo):
     """Una acción posterior invalida la aprobación previa.
 
@@ -829,8 +855,6 @@ async def _blacklist_por_staff(app, message, contenido):
     """
     if not _config.get("actions_enabled", False) or \
             str(_config.get("mode", "live")).lower() != "live":
-        return None
-    if app.get("state") in ("BLOQUEADO", "ARCHIVADO"):
         return None
     uid = str(app.get("user_id") or "")
     guild = getattr(getattr(message, "channel", None), "guild", None)
@@ -969,7 +993,7 @@ async def _rechazar_por_staff(app, message):
     return {"verdict": "RECHAZADO_STAFF", "lifecycle": salida}
 
 
-_ACCIONES_STAFF = {"aprobar", "rechazar", "blacklist"}
+_ACCIONES_STAFF = {"aprobar", "rechazar", "blacklist", "unblacklist"}
 
 # Confirmaciones pendientes por canal: mientras espera la palabra exacta, la
 # IA no responde a ningún otro mensaje del mismo staff.
@@ -1032,9 +1056,10 @@ async def _resolver_pendiente(app, message, staff, contenido):
 
 
 _RENOMBRAR_CANAL = re.compile(
-    r"(?:renombr\w*|cambi\w*\s+(?:el\s+)?nombre|pon\w*\s+(?:el\s+)?nombre|"
+    r"(?:renombr\w*|cambi\w*\s+(?:el\s+)?(?:nombre|ticket|canal)|"
+    r"pon\w*\s+(?:el\s+)?(?:nombre|ticket|canal)|"
     r"que\s+(?:el\s+canal\s+)?se\s+llame)"
-    r"[^\n,.;]{0,25}?\b(?:a|como|en)\b\s*[`\"']?"
+    r"[^\n,.;]{0,25}?\b(?:a|como|en)\b[\s,;:]*[`\"']?"
     r"([\w-]+(?:\s+[\w-]+){0,5})",
     re.IGNORECASE,
 )
@@ -1043,7 +1068,12 @@ _RENOMBRAR_CANAL = re.compile(
 def _nombre_canal_ordenado(contenido):
     """Nombre pedido en un mensaje de staff, sin depender del modelo."""
     match = _RENOMBRAR_CANAL.search(contenido or "")
-    return match.group(1) if match else None
+    if not match:
+        return None
+    nombre = match.group(1).strip()
+    if nombre.lower() in {"la", "el", "los", "las", "un", "una", "eso", "esto"}:
+        return None
+    return nombre
 
 
 def _limpiar_nombre_canal(nombre):
@@ -1271,6 +1301,7 @@ async def _responder_mencion(app, message):
                 "categoria": "STAFF" if staff else "TERCERO",
             },
             "contexto": contexto_chat,
+            "conversacion_reciente": _conversacion_reciente(app),
             "mensaje": contenido[:1500],
         }
         respuesta = await _con_typing(
@@ -1305,6 +1336,17 @@ async def _responder_mencion(app, message):
                         app, message,
                         "⚠️ No pude aprobar la etapa escrita; revisá el estado o los logs.",
                         "aprobar_fallido",
+                    )
+                if nombre_accion == "unblacklist":
+                    salida = await _desblacklistear_por_staff(
+                        app, message, contenido
+                    )
+                    if salida is not None:
+                        return salida
+                    return await _no_pude(
+                        app, message,
+                        "⚠️ No pude retirar la blacklist; revisá los logs.",
+                        "unblacklist_fallido",
                     )
                 if nombre_accion == "ninguna":
                     return renombrado

@@ -538,7 +538,9 @@ async def procesar(application_id, config, bot=None, channel=None):
         # Solo si promete explícitamente enviarla; mencionarla no alcanza.
         if _promete_plantilla(reply_texto):
             reply_texto = conversation.PLANTILLA
-        if not reply_texto and config.get("answers_enabled", True):
+        if not reply_texto and origen == "fallback" and not nuevas:
+            reply_texto = messages.compose_ack()
+        elif not reply_texto and config.get("answers_enabled", True):
             reply_texto = conversation.fallback_reply(
                 ultimo_contenido, config, interlocutor=interlocutor,
                 contexto={
@@ -558,8 +560,17 @@ async def procesar(application_id, config, bot=None, channel=None):
 
     # Preguntas: como máximo las configuradas, sin repetir y sin rechazo.
     # Pedir la plantilla no es una aclaración ni consume intentos.
+    # Una ronda sin preguntas nuevas deriva a humano, salvo que sea un fallo
+    # del proveedor con margen: ahí se reintenta (el contador de fallos es el
+    # que decide) en vez de escalar en la primera.
+    sin_preguntas = not nuevas or intentos >= limite
+    fallo_reintentable = (
+        origen == "fallback"
+        and fallos_proveedor < limite_fallos
+        and intentos < limite
+    )
     derivar = res["verdict"] == "HUMAN_REVIEW" or (
-        not pedir_plantilla and (not nuevas or intentos >= limite)
+        not pedir_plantilla and sin_preguntas and not fallo_reintentable
     )
     if derivar:
         db.actualizar_aplicacion(application_id, state="HUMAN_REVIEW")
