@@ -381,7 +381,7 @@ class TestActivacionYDerivacion(Base):
             self._procesar(mensaje, es_staff=True)
         self.assertEqual(len(self.respuestas), 1)
 
-    def _chat(self, contenido, accion, cita=None):
+    def _chat(self, contenido, accion, cita=None, nombre_canal=None):
         observer._config = dict(observer._config, analysis_enabled=True)
         mensaje = self._mensaje(
             self._autor(444, manage_roles=True), mencion=True, contenido=contenido
@@ -390,6 +390,7 @@ class TestActivacionYDerivacion(Base):
             "ok": True, "reply": "ok", "error": None,
             "data": {"staff_action": {
                 "name": accion, "motivo": None, "cita": cita or contenido,
+                "nombre_canal": nombre_canal,
             }},
         })
         return mensaje, chat
@@ -416,6 +417,67 @@ class TestActivacionYDerivacion(Base):
                           return_value={"verdict": "APPROVED"}) as aprobar:
             self._procesar(mensaje, es_staff=True)
         aprobar.assert_awaited_once()
+
+    def test_orden_de_renombrar_canal_se_ejecuta(self):
+        mensaje, chat = self._chat(
+            "cambiale el nombre a Test Closed", "ninguna",
+            nombre_canal="Test Closed",
+        )
+        mensaje.channel.name = "ticket-123"
+        mensaje.channel.edit = AsyncMock()
+        with patch.object(observer.provider, "disponible", return_value=True), \
+             patch.object(observer.provider, "chat", new=chat), \
+             patch.object(observer, "_config",
+                          dict(observer._config, mode="live",
+                               actions_enabled=True)):
+            self._procesar(mensaje, es_staff=True)
+        mensaje.channel.edit.assert_awaited_once_with(
+            name="test-closed", reason="Orden de staff"
+        )
+        self.assertTrue(any(
+            "renombrado a `test-closed`" in r["texto"] for r in self.respuestas
+        ))
+
+    def test_orden_de_rechazar_y_renombrar_canal(self):
+        mensaje, chat = self._chat(
+            "Rechaza la entrevista, y cambiale el nombre a test-closed",
+            "rechazar", nombre_canal="test-closed",
+        )
+        mensaje.channel.name = "ticket-123"
+        mensaje.channel.edit = AsyncMock()
+        with patch.object(observer.provider, "disponible", return_value=True), \
+             patch.object(observer.provider, "chat", new=chat), \
+             patch.object(observer, "_config",
+                          dict(observer._config, mode="live",
+                               actions_enabled=True)), \
+             patch.object(observer.lifecycle, "al_rechazar_por_staff",
+                          new_callable=AsyncMock,
+                          return_value={"rol": {"status": "SIMULADO"}}) as rechazar:
+            self._procesar(mensaje, es_staff=True)
+        mensaje.channel.edit.assert_awaited_once_with(
+            name="test-closed", reason="Orden de staff"
+        )
+        rechazar.assert_awaited_once()
+        self.assertTrue(any(
+            "postulación quedó cerrada" in r["texto"] for r in self.respuestas
+        ))
+
+    def test_rename_fallido_avisa_sin_fingir(self):
+        mensaje, chat = self._chat(
+            "cambiale el nombre a test-closed", "ninguna",
+            nombre_canal="test-closed",
+        )
+        mensaje.channel.name = "ticket-123"
+        mensaje.channel.edit = AsyncMock(side_effect=Exception("sin permisos"))
+        with patch.object(observer.provider, "disponible", return_value=True), \
+             patch.object(observer.provider, "chat", new=chat), \
+             patch.object(observer, "_config",
+                          dict(observer._config, mode="live",
+                               actions_enabled=True)):
+            self._procesar(mensaje, es_staff=True)
+        self.assertTrue(any(
+            "No pude renombrar el canal" in r["texto"] for r in self.respuestas
+        ))
 
     def test_propuesta_del_modelo_ignorada_si_es_pregunta(self):
         mensaje, chat = self._chat("¿lo rechazo?", "rechazar", cita="lo rechazo")

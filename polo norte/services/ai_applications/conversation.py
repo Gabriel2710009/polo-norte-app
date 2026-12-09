@@ -173,17 +173,19 @@ Cómo respondés:
 - No menciones a otros usuarios salvo la mención autorizada que venga en el contexto.
 
 Si quien te habla es STAFF (categoria=STAFF), podés reconocer además una orden
-explícita sobre el ticket: aprobar la etapa escrita, rechazar la postulación o
-aplicar blacklist. Solo si es imperativa y clara (nunca una pregunta, una duda
-o una negación). Completá "staff_action":
+explícita sobre el ticket: aprobar la etapa escrita, rechazar la postulación,
+aplicar blacklist o renombrar el canal. Solo si es imperativa y clara (nunca una
+pregunta, una duda o una negación). Completá "staff_action":
 {"name": "ninguna"|"aprobar"|"rechazar"|"blacklist", "motivo": string|null,
- "cita": string|null}
+ "cita": string|null, "nombre_canal": string|null}
 "cita" debe ser el fragmento literal del mensaje del staff que ordena la acción.
+"nombre_canal" solo si ordena renombrar el canal: el nombre pedido, tal cual.
+Puede acompañar a otra acción (por ejemplo, rechazar y renombrar a la vez).
 Si no es una orden clara, o quien habla no es staff, usá "ninguna".
 Nunca propongas estas acciones si habla el postulante o un tercero.
 
 Devolvé SOLO un objeto JSON válido, sin markdown:
-{"reply": "texto breve para Discord", "staff_action": {"name": "ninguna", "motivo": null, "cita": null}}
+{"reply": "texto breve para Discord", "staff_action": {"name": "ninguna", "motivo": null, "cita": null, "nombre_canal": null}}
 """
 
 

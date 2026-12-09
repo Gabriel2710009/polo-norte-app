@@ -181,6 +181,49 @@ class TestRolTemporal(Base):
         self.assertEqual(res["status"], "OMITIDO")
         miembro.remove_roles.assert_not_awaited()
 
+    def test_live_restituye_verificado_al_retirar_temporal(self):
+        temporal, verificado = _Rol(), _Rol()
+        guild = Mock()
+        guild.get_role.side_effect = lambda rid: (
+            temporal if rid == LIVE["role_temporal_id"] else verificado
+        )
+        guild.me.top_role = object()
+        miembro = Mock()
+        miembro.guild = guild
+        miembro.roles = [temporal]
+        miembro.remove_roles = AsyncMock()
+        miembro.add_roles = AsyncMock()
+        config = dict(LIVE, verified_role_id=1306131425304514611)
+        res = self._run(actions.retirar_rol_temporal(miembro, config, "rechazo"))
+        self.assertEqual(res["status"], "EJECUTADO")
+        self.assertEqual(res["verified"]["status"], "EJECUTADO")
+        miembro.add_roles.assert_awaited_once_with(verificado, reason="rechazo")
+
+    def test_no_duplica_verificado_si_ya_lo_tiene(self):
+        temporal, verificado = _Rol(), _Rol()
+        guild = Mock()
+        guild.get_role.side_effect = lambda rid: (
+            temporal if rid == LIVE["role_temporal_id"] else verificado
+        )
+        guild.me.top_role = object()
+        miembro = Mock()
+        miembro.guild = guild
+        miembro.roles = [temporal, verificado]
+        miembro.remove_roles = AsyncMock()
+        miembro.add_roles = AsyncMock()
+        config = dict(LIVE, verified_role_id=1306131425304514611)
+        res = self._run(actions.retirar_rol_temporal(miembro, config, "rechazo"))
+        self.assertEqual(res["verified"]["status"], "OMITIDO")
+        miembro.add_roles.assert_not_awaited()
+
+    def test_dry_run_no_restituye_verificado(self):
+        miembro = Mock()
+        miembro.add_roles = AsyncMock()
+        config = dict(DRY, verified_role_id=1306131425304514611)
+        res = self._run(actions.retirar_rol_temporal(miembro, config, "prueba"))
+        self.assertEqual(res["verified"]["status"], "SIMULADO")
+        miembro.add_roles.assert_not_awaited()
+
 
 if __name__ == "__main__":
     unittest.main()

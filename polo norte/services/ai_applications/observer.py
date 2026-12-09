@@ -1031,6 +1031,62 @@ async def _resolver_pendiente(app, message, staff, contenido):
     return None
 
 
+_RENOMBRAR_CANAL = re.compile(
+    r"(?:renombr\w*|cambi\w*\s+(?:el\s+)?nombre|pon\w*\s+(?:el\s+)?nombre|"
+    r"que\s+(?:el\s+canal\s+)?se\s+llame)"
+    r"[^\n,.;]{0,25}?\b(?:a|como|en)\b\s*[`\"']?"
+    r"([\w-]+(?:\s+[\w-]+){0,5})",
+    re.IGNORECASE,
+)
+
+
+def _nombre_canal_ordenado(contenido):
+    """Nombre pedido en un mensaje de staff, sin depender del modelo."""
+    match = _RENOMBRAR_CANAL.search(contenido or "")
+    return match.group(1) if match else None
+
+
+def _limpiar_nombre_canal(nombre):
+    """Nombre válido para Discord: minúsculas, sin espacios ni símbolos."""
+    nombre = re.sub(r"\s+", "-", str(nombre or "").strip().lower())
+    nombre = re.sub(r"[^a-z0-9_-]", "", nombre)
+    return nombre[:100].strip("-")
+
+
+async def _renombrar_por_staff(app, message, nombre):
+    """Renombra el canal por orden de staff, validando permisos."""
+    if not _config.get("actions_enabled", False) or \
+            str(_config.get("mode", "live")).lower() != "live":
+        return None
+    canal = getattr(message, "channel", None)
+    if canal is None or not callable(getattr(canal, "edit", None)):
+        return None
+    limpio = _limpiar_nombre_canal(nombre)
+    if not limpio:
+        return None
+    if getattr(canal, "name", None) == limpio:
+        await _confirmar_staff(
+            app, message, f"ℹ️ El canal ya se llama `{limpio}`.", "renombrar"
+        )
+        return {"status": "SIN_CAMBIO", "nombre": limpio}
+    try:
+        await canal.edit(name=limpio, reason="Orden de staff")
+    except Exception as e:
+        logger.warning(
+            "[AI] renombrar_staff_error app=%s error=%s", app.get("id"), e
+        )
+        return None
+    await _confirmar_staff(
+        app, message, f"✅ Hecho: canal renombrado a `{limpio}`.", "renombrar"
+    )
+    logger.info(
+        "[AI] renombrar_staff app=%s nombre=%s autor=%s",
+        app.get("id"), limpio,
+        getattr(getattr(message, "author", None), "id", None),
+    )
+    return {"status": "EJECUTADO", "nombre": limpio}
+
+
 def _propuesta_accion(data, contenido):
     """Orden que propuso el modelo, con cita literal y sin preguntas."""
     if not isinstance(data, dict):
@@ -1039,14 +1095,15 @@ def _propuesta_accion(data, contenido):
     if not isinstance(item, dict):
         return None
     nombre = str(item.get("name") or "ninguna")
-    if nombre not in _ACCIONES_STAFF:
+    nombre_canal = str(item.get("nombre_canal") or "").strip() or None
+    if nombre not in _ACCIONES_STAFF and not (nombre == "ninguna" and nombre_canal):
         return None
     if "?" in (contenido or "") or authors.hay_negacion(contenido):
         return None
     cita = str(item.get("cita") or "")
     if not cita or not pipeline._coincide(cita, contenido):
         return None
-    return nombre, item.get("motivo")
+    return nombre, item.get("motivo"), nombre_canal
 
 
 async def _no_pude(app, message, texto, clave):
@@ -1131,6 +1188,17 @@ async def _responder_mencion(app, message):
     pendiente = await _resolver_pendiente(app, message, staff, contenido)
     if pendiente is not _CONTINUAR:
         return pendiente
+    renombrado = None
+    if staff:
+        nuevo_nombre = _nombre_canal_ordenado(contenido)
+        if nuevo_nombre:
+            renombrado = await _renombrar_por_staff(app, message, nuevo_nombre)
+            if renombrado is None:
+                return await _no_pude(
+                    app, message,
+                    "⚠️ No pude renombrar el canal; revisá los logs.",
+                    "renombrar_fallido",
+                )
     if staff and authors.es_orden_de_desblacklist(contenido):
         salida = await _desblacklistear_por_staff(app, message, contenido)
         if salida is not None:
@@ -1159,6 +1227,8 @@ async def _responder_mencion(app, message):
         return await _no_pude(app, message,
                               "⚠️ No pude aprobar la etapa escrita (¿ya está aprobada o el ticket está cerrado?). Revisá el estado.",
                               "aprobar_fallido")
+    if renombrado is not None:
+        return renombrado
     if estado in ("HUMAN_REVIEW", "PAUSADO") and not staff:
         # Derivado: el postulante y los terceros quedan en pausa hasta que un
         # encargado reanude. El staff sigue recibiendo respuestas.
@@ -1215,7 +1285,18 @@ async def _responder_mencion(app, message):
                 if staff else None
             )
             if propuesta:
-                nombre_accion, _ = propuesta
+                nombre_accion, _, nombre_canal = propuesta
+                renombrado = None
+                if nombre_canal:
+                    renombrado = await _renombrar_por_staff(
+                        app, message, nombre_canal
+                    )
+                    if renombrado is None:
+                        return await _no_pude(
+                            app, message,
+                            "⚠️ No pude renombrar el canal; revisá los logs.",
+                            "renombrar_fallido",
+                        )
                 if nombre_accion == "aprobar":
                     salida = await _aprobar_por_staff(app, message)
                     if salida is not None:
@@ -1225,6 +1306,8 @@ async def _responder_mencion(app, message):
                         "⚠️ No pude aprobar la etapa escrita; revisá el estado o los logs.",
                         "aprobar_fallido",
                     )
+                if nombre_accion == "ninguna":
+                    return renombrado
                 # Rechazo y blacklist son irreversibles: el staff confirma
                 # con palabras explícitas antes de ejecutar.
                 confirmacion = await _pedir_confirmacion_staff(

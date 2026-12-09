@@ -229,23 +229,51 @@ async def ejecutar(accion, application_id, config, bot=None,
     return {"status": "EJECUTADO", "action": tipo, "target": objetivo, "id": accion_id}
 
 
+async def _restituir_rol_verificado(member, rol_id, motivo):
+    """Devuelve el rol de verificado si el miembro no lo tiene."""
+    if not rol_id:
+        return {"status": "OMITIDO", "role_id": rol_id}
+    guild = member.guild
+    rol = guild.get_role(rol_id)
+    if rol is None:
+        return {"status": "OMITIDO", "role_id": rol_id, "detail": "rol no resoluble"}
+    if rol in member.roles:
+        return {"status": "OMITIDO", "role_id": rol_id, "detail": "ya lo tiene"}
+    if rol >= guild.me.top_role:
+        return {"status": "ERROR", "role_id": rol_id, "detail": "jerarquía"}
+    await member.add_roles(rol, reason=motivo)
+    logger.info("[AI] rol_verificado_restituido user=%s rol=%s", member.id, rol_id)
+    return {"status": "EJECUTADO", "role_id": rol_id}
+
+
 async def retirar_rol_temporal(member, config, motivo):
-    """Retiro del rol temporal. Nunca llama a `ejecutar_aprobacion`."""
+    """Retiro del rol temporal y restitución del verificado.
+
+    Nunca llama a `ejecutar_aprobacion`.
+    """
     rol_id = int(config.get("role_temporal_id", 1352785931131813930))
+    ver_id = int(config.get("verified_role_id") or 0)
     if _simulado(config):
         logger.info(
             "[AI] rol_temporal_simulado_retiro user=%s rol=%s motivo=%s",
             getattr(member, "id", None), rol_id, motivo,
         )
-        return {"status": "SIMULADO", "role_id": rol_id}
+        return {"status": "SIMULADO", "role_id": rol_id,
+                "verified": {"status": "SIMULADO", "role_id": ver_id}}
 
     if member is None or getattr(member, "guild", None) is None:
         return {"status": "OMITIDO", "role_id": rol_id, "detail": "miembro no resoluble"}
-    rol = member.guild.get_role(rol_id)
-    if rol is None or rol not in member.roles:
-        return {"status": "OMITIDO", "role_id": rol_id}
-    if rol >= member.guild.me.top_role:
-        return {"status": "ERROR", "role_id": rol_id, "detail": "jerarquía"}
-    await member.remove_roles(rol, reason=motivo)
-    logger.info("[AI] rol_temporal_retirado user=%s rol=%s", member.id, rol_id)
-    return {"status": "EJECUTADO", "role_id": rol_id}
+    guild = member.guild
+    rol = guild.get_role(rol_id)
+    status = "OMITIDO"
+    detail = None
+    if rol is not None and rol in member.roles:
+        if rol >= guild.me.top_role:
+            status, detail = "ERROR", "jerarquía"
+        else:
+            await member.remove_roles(rol, reason=motivo)
+            logger.info("[AI] rol_temporal_retirado user=%s rol=%s", member.id, rol_id)
+            status = "EJECUTADO"
+    verificado = await _restituir_rol_verificado(member, ver_id, motivo)
+    return {"status": status, "role_id": rol_id, "detail": detail,
+            "verified": verificado}
