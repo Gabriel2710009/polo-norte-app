@@ -778,6 +778,35 @@ async def _informar_ya_aprobada(app, message):
         return None
 
 
+def _puede_reabrir(author):
+    """Admin o rol de entrevistador: el staff puede reabrir un ticket."""
+    if authors.es_administrador_real(author):
+        return True
+    rol_id = int(_config.get("interviewer_role_id", 1307612928211554386))
+    return any(
+        getattr(rol, "id", None) == rol_id
+        for rol in (getattr(author, "roles", None) or [])
+    )
+
+
+def _reabrir_para_aprobar(app, autor_id):
+    """Devuelve un ticket cerrado/pausado a OBSERVANDO para aprobarlo."""
+    estado_previo = app.get("state")
+    cambios = dict(
+        state="OBSERVANDO", verdict=None,
+        blocked_at=None, blocked_reason=None,
+        blocked_by=str(autor_id) if autor_id else None,
+    )
+    if estado_previo == "ARCHIVADO":
+        cambios.update(archived_at=None, purge_after=None, stage=None)
+    ai_applications_db.actualizar_aplicacion(app["id"], **cambios)
+    app.update(cambios)
+    logger.info(
+        "[AI] ticket_reabierto_para_aprobar app=%s estado_previo=%s autor=%s",
+        app.get("id"), estado_previo, autor_id,
+    )
+
+
 async def _aprobar_por_staff(app, message):
     """Un entrevistador ordenó aprobar la etapa escrita: se ejecuta ya.
 
@@ -787,7 +816,20 @@ async def _aprobar_por_staff(app, message):
     """
     estado = app.get("state")
     if estado in ("BLOQUEADO", "ARCHIVADO", "PAUSADO"):
-        return None
+        try:
+            _reabrir_para_aprobar(
+                app, getattr(getattr(message, "author", None), "id", None)
+            )
+        except Exception as e:
+            logger.warning(
+                "[AI] reabrir_para_aprobar_error app=%s error=%s",
+                app.get("id"), e,
+            )
+            return await _no_pude(
+                app, message,
+                "⚠️ No pude reabrir el ticket; revisá los logs.",
+                "reabrir_fallido",
+            )
     # La blacklist vigente manda sobre cualquier aprobación previa: no se
     # aprueba (ni se informa "ya aprobada") a alguien registrado.
     campos = ai_applications_db.obtener_campos(app["id"])
@@ -1155,7 +1197,24 @@ async def _confirmar_staff(app, message, texto, clave):
             "[AI] confirmacion_staff_error app=%s clave=%s error=%s",
             app.get("id"), clave, e,
         )
-        return None
+        if "mensaje_invalido" not in str(e):
+            return None
+        # Nunca dejar al staff sin respuesta: si el texto fue rechazado por el
+        # validador, se manda un aviso mínimo que sí pasa.
+        try:
+            return await notifications.enviar_mensaje_ticket(
+                app["id"], getattr(message, "channel", None), _config,
+                "⚠️ No pude ejecutar la acción; revisá los logs.",
+                "ANSWER",
+                referencia=f"confirmacion_generica:{clave}:{getattr(message, 'id', 0)}",
+                reply_to=getattr(message, "id", None), bot=_bot,
+            )
+        except Exception as e2:
+            logger.warning(
+                "[AI] confirmacion_generica_error app=%s clave=%s error=%s",
+                app.get("id"), clave, e2,
+            )
+            return None
 
 
 async def _pedir_confirmacion_staff(app, message, nombre):
@@ -1255,7 +1314,7 @@ async def _responder_mencion(app, message):
         if salida is not None:
             return salida
         return await _no_pude(app, message,
-                              "⚠️ No pude aprobar la etapa escrita (¿ya está aprobada o el ticket está cerrado?). Revisá el estado.",
+                              "⚠️ No pude ejecutar la orden; revisá el estado del ticket o los logs.",
                               "aprobar_fallido")
     if renombrado is not None:
         return renombrado
@@ -1421,7 +1480,7 @@ async def _tratar_autor(message, event_type, bot=None, es_staff=None):
     if (
         app is not None
         and clasificacion["activacion_explicita"]
-        and authors.es_administrador_real(autor)
+        and _puede_reabrir(autor)
         and authors.es_reanudacion(contenido)
     ):
         await reanudar_ticket(

@@ -234,6 +234,32 @@ async def _hablar(application_id, canal, config, texto, proposito,
         return {"status": "ERROR", "detail": str(e)}
 
 
+_SOLICITAR_ENTREVISTA = re.compile(
+    r"(?:d[oó]nde|solicit\w*|pedir|pido)\s+(?:la\s+)?entrevista|"
+    r"c[oó]mo\s+sigo|siguiente\s+paso|ahora\s+qu[eé]",
+    re.IGNORECASE,
+)
+_APROBACION_FALSA = re.compile(
+    r"solicit\w*\s+la\s+aprobaci[oó]n|paso\s+a\s+solicitar|"
+    r"asign\w*\s+el\s+rol\s+temporal|te\s+renombr|"
+    r"renombr\w*\s+(?:el|tu)\s+canal|valid\w*\s+el\s+rol\s+temporal",
+    re.IGNORECASE,
+)
+
+
+def _guia_etapa_aprobada(config, guild_id=0):
+    """Siguiente paso real cuando la etapa escrita ya está aprobada."""
+    canal = config.get("solicitar_entrevista_channel_id", 1381196984324456458)
+    guild = guild_id or config.get("guild_id") or 1305788361679573022
+    enlace = f"https://discord.com/channels/{guild}/{canal}"
+    return (
+        "Tu etapa escrita ya está aprobada; no hace falta volver a pedirla. "
+        f"Para continuar, solicitá la entrevista acá: {enlace} "
+        "etiquetando al rol de entrevistador, después de leer las normativas. "
+        "¿Necesitás ayuda con algo más?"
+    )
+
+
 async def procesar(application_id, config, bot=None, channel=None):
     """Procesa el estado actual de un ticket. Devuelve un resumen."""
     app = db.obtener_aplicacion_por_id(application_id)
@@ -297,6 +323,10 @@ async def procesar(application_id, config, bot=None, channel=None):
     payload["estado_ticket"] = {
         "estado": app.get("state"),
         "ultimo_veredicto": app.get("verdict"),
+        "etapa_escrita": app.get("stage"),
+        "canal_solicitar_entrevista": config.get(
+            "solicitar_entrevista_channel_id", 1381196984324456458
+        ),
     }
 
     modo = str(config.get("mode", "dry_run")).lower()
@@ -434,6 +464,10 @@ async def procesar(application_id, config, bot=None, channel=None):
         contexto = {
             "estado": app.get("state"),
             "veredicto": app.get("verdict") or "HUMAN_REVIEW",
+            "etapa_escrita": app.get("stage"),
+            "canal_solicitar_entrevista": config.get(
+                "solicitar_entrevista_channel_id", 1381196984324456458
+            ),
             "campos": extraction.snapshot(campos),
             "preguntas": [p.get("question_text") for p in preguntas_previas],
         }
@@ -444,12 +478,21 @@ async def procesar(application_id, config, bot=None, channel=None):
             texto_reply = conversation.fallback_reply(
                 ultimo, config, interlocutor=interlocutor, contexto=contexto
             ) or conversation.respuesta_estado(contexto)
+        # La etapa aprobada es un hecho del backend: no se vuelve a pedir la
+        # aprobación ni se promete asignar rol/renombrar. Si preguntan por el
+        # siguiente paso, se indica el canal real de solicitud de entrevista.
+        if app.get("stage") == "ESCRITO_APROBADO" and not pedir_plantilla and (
+            _SOLICITAR_ENTREVISTA.search(ultimo)
+            or (texto_reply and _APROBACION_FALSA.search(texto_reply))
+        ):
+            texto_reply = _guia_etapa_aprobada(config, app.get("guild_id"))
         # Informar una aprobación ya validada es seguro; ninguna acción se
         # ejecuta en esta rama. Una plantilla pedida nunca añade otro texto.
-        proposito = "RESULT_APPROVED" if (
-            contexto["veredicto"] == "APPROVED" and not pedir_plantilla
-        ) else "REPLY"
-        aprobada = proposito == "RESULT_APPROVED"
+        aprobada = (
+            contexto["veredicto"] == "APPROVED"
+            or app.get("stage") == "ESCRITO_APROBADO"
+        ) and not pedir_plantilla
+        proposito = "RESULT_APPROVED" if aprobada else "REPLY"
         ok, razon = messages.validar_mensaje(texto_reply, proposito, config, aprobada)
         if not ok:
             logger.warning("[AI] reply_revision_rechazado razon=%s", razon)

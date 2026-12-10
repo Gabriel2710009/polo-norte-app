@@ -158,13 +158,14 @@ class TestRetencion(Base):
 
 class TestComandos(Base):
 
-    def _interaction(self, admin=True):
+    def _interaction(self, admin=True, roles=None):
         inter = Mock()
         inter.guild = Mock()
         inter.user = Mock(spec=discord.Member)
         inter.user.id = 999
         inter.user.mention = "<@999>"
         inter.user.guild_permissions.administrator = admin
+        inter.user.roles = roles or []
         inter.response.send_message = AsyncMock()
         return inter
 
@@ -173,6 +174,22 @@ class TestComandos(Base):
         self._run(cog.ai_reanudar.callback(inter, confirmar="REANUDAR", ticket="1"))
         args = inter.response.send_message.call_args.args[0]
         self.assertIn("Administrador", args)
+
+    def test_reanudar_permite_rol_entrevistador(self):
+        rol_id = int(cog.ai_observer._config.get(
+            "interviewer_role_id", 1307612928211554386
+        ))
+        inter = self._interaction(
+            admin=False, roles=[SimpleNamespace(id=rol_id)]
+        )
+        app = {"id": 1, "channel_id": "5001", "state": "ARCHIVADO"}
+        with patch.object(cog, "_resolver_app_interaction", return_value=app), \
+             patch.object(cog.ai_observer, "reanudar_ticket",
+                          new_callable=AsyncMock) as reanudar:
+            self._run(cog.ai_reanudar.callback(
+                inter, confirmar="REANUDAR", ticket="5001"
+            ))
+        reanudar.assert_awaited_once()
 
     def test_reanudar_exige_confirmacion_exacta(self):
         inter = self._interaction()

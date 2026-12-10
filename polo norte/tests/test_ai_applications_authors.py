@@ -317,7 +317,7 @@ class TestActivacionYDerivacion(Base):
                           new_callable=AsyncMock, return_value=None):
             self._procesar(mensaje, es_staff=True)
         self.assertTrue(any(
-            "No pude aprobar" in r["texto"] for r in self.respuestas
+            "No pude ejecutar la orden" in r["texto"] for r in self.respuestas
         ))
 
     def test_typing_mientras_el_modelo_responde(self):
@@ -511,6 +511,39 @@ class TestActivacionYDerivacion(Base):
         self.assertTrue(any(
             "registro quedó retirado" in r["texto"] for r in self.respuestas
         ))
+
+    def test_aprobar_en_ticket_archivado_lo_reabre(self):
+        app = dict(APP, state="ARCHIVADO", stage="ESCRITO_APROBADO")
+        mensaje = self._mensaje(
+            self._autor(444, manage_roles=True), mencion=True,
+            contenido="Aprobá la etapa escrita",
+        )
+        with patch.object(observer, "_app_del_canal", return_value=app), \
+             patch.object(observer, "_config",
+                          dict(observer._config, mode="live",
+                               actions_enabled=True)), \
+             patch.object(observer.pipeline, "_aprobar_escrito",
+                          new_callable=AsyncMock,
+                          return_value={"verdict": "APPROVED"}) as aprobar:
+            self._procesar(mensaje, es_staff=True)
+        aprobar.assert_awaited_once()
+        self.assertEqual(app["state"], "OBSERVANDO")
+        self.assertIsNone(app.get("stage"))
+
+    def test_confirmacion_generica_si_el_texto_es_rechazado(self):
+        mensaje = self._mensaje(self._autor(444), mencion=True, contenido="x")
+        enviar = AsyncMock(side_effect=[
+            Exception("mensaje_invalido:aprobacion_no_validada"),
+            {"status": "SIMULADO"},
+        ])
+        with patch.object(observer.notifications, "enviar_mensaje_ticket",
+                          enviar):
+            res = self._run(observer._confirmar_staff(
+                dict(APP), mensaje, "ya está aprobada", "prueba"
+            ))
+        self.assertEqual(res, {"status": "SIMULADO"})
+        self.assertEqual(enviar.await_count, 2)
+        self.assertIn("No pude ejecutar la acción", enviar.call_args.args[3])
 
     def test_propuesta_del_modelo_ignorada_si_es_pregunta(self):
         mensaje, chat = self._chat("¿lo rechazo?", "rechazar", cita="lo rechazo")
@@ -754,6 +787,23 @@ class TestActivacionYDerivacion(Base):
         self.assertTrue(any(
             "blacklist" in r["texto"] for r in self.respuestas
         ))
+
+    def test_staff_entrevistador_puede_reanudar_escribiendo_al_bot(self):
+        rol_id = int(observer._config.get(
+            "interviewer_role_id", 1307612928211554386
+        ))
+        mensaje = self._mensaje(
+            self._autor(444, roles=[self._rol(rol_id)]), mencion=True,
+            contenido="@PoloLogs reanudar, seguí por favor",
+        )
+        with patch.object(
+            observer, "_app_del_canal",
+            return_value={"id": 1, "channel_id": "5001",
+                          "user_id": POSTULANTE, "state": "ARCHIVADO"},
+        ), patch.object(observer, "reanudar_ticket",
+                        new_callable=AsyncMock) as reanudar:
+            self._procesar(mensaje, es_staff=True)
+        reanudar.assert_awaited_once()
 
     def test_admin_puede_reanudar_escribiendo_al_bot(self):
         mensaje = self._mensaje(

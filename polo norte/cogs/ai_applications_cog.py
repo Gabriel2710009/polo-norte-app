@@ -34,6 +34,20 @@ def _es_administrador_real(interaction):
     )
 
 
+def _es_staff_entrevista(interaction):
+    """Admin o rol de entrevistador, mismo criterio que /preguntas."""
+    if _es_administrador_real(interaction):
+        return True
+    if not isinstance(interaction.user, discord.Member):
+        return False
+    rol_id = int(
+        ai_observer._config.get("interviewer_role_id", 1307612928211554386)
+    )
+    return any(
+        getattr(rol, "id", None) == rol_id for rol in interaction.user.roles
+    )
+
+
 def _resolver_app(valor):
     """Acepta ID numérico de aplicación o ID de canal."""
     try:
@@ -183,7 +197,7 @@ async def ai_pausar(interaction: discord.Interaction,
 
 @app_commands.command(
     name="ai_reanudar",
-    description="Reanuda un ticket bloqueado por seguridad (solo Administrador)",
+    description="Reanuda un ticket bloqueado, pausado o archivado (Admin o Entrevistador)",
 )
 @app_commands.describe(
     confirmar="Escribí REANUDAR para confirmar",
@@ -192,9 +206,10 @@ async def ai_pausar(interaction: discord.Interaction,
 )
 async def ai_reanudar(interaction: discord.Interaction, confirmar: str,
                       canal: discord.TextChannel = None, ticket: str = None):
-    if not _es_administrador_real(interaction):
+    if not _es_staff_entrevista(interaction):
         await interaction.response.send_message(
-            "❌ Se requiere el permiso real de **Administrador** de Discord.",
+            "❌ Se requiere ser **Administrador** o tener el rol de "
+            "**Entrevistador**.",
             ephemeral=True,
         )
         return
@@ -206,9 +221,11 @@ async def ai_reanudar(interaction: discord.Interaction, confirmar: str,
         return
 
     app = _resolver_app_interaction(interaction, canal=canal, ticket=ticket)
-    if not app or app.get("state") not in ("BLOQUEADO", "HUMAN_REVIEW", "PAUSADO"):
+    if not app or app.get("state") not in (
+        "BLOQUEADO", "HUMAN_REVIEW", "PAUSADO", "ARCHIVADO"
+    ):
         await interaction.response.send_message(
-            "❌ El ticket no existe o no está pausado/bloqueado.",
+            "❌ El ticket no existe o no está pausado/bloqueado/archivado.",
             ephemeral=True,
         )
         return
@@ -231,7 +248,7 @@ async def ai_reanudar(interaction: discord.Interaction, confirmar: str,
         f"(`{interaction.user.id}`)\nConfirmación explícita: REANUDAR",
     )
     await interaction.response.send_message(
-        "✅ Ticket reanudado por un Administrador. La automatización sigue "
+        "✅ Ticket reanudado por staff. La automatización sigue "
         "sujeta a las feature flags configuradas.",
         ephemeral=True,
     )
