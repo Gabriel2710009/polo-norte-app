@@ -33,7 +33,7 @@ class TestValidarOrden(unittest.TestCase):
             {"accion": "cerrar", "hasta_fecha": "2026-12-20"}, AHORA
         )
         self.assertEqual(
-            orden["hasta"], datetime(2026, 12, 21, 2, 59, 59, tzinfo=timezone.utc)
+            orden["hasta"], datetime(2026, 12, 20, 3, 0, 0, tzinfo=timezone.utc)
         )
 
     def test_fecha_pasada_se_ignora(self):
@@ -42,13 +42,13 @@ class TestValidarOrden(unittest.TestCase):
         )
         self.assertEqual(orden["hasta"], AHORA + timedelta(days=3))
 
-    def test_fecha_sin_hora_vence_al_final_del_dia_argentino(self):
+    def test_fecha_sin_hora_es_el_inicio_del_dia_argentino(self):
         orden = control_ia.validar_orden(
             {"accion": "cerrar", "hasta_fecha": "2026-12-20"}, AHORA
         )
-        # 20/12 23:59:59 en UTC-3 == 21/12 02:59:59 UTC
+        # 20/12 00:00 en UTC-3 == 20/12 03:00 UTC
         self.assertEqual(
-            orden["hasta"], datetime(2026, 12, 21, 2, 59, 59, tzinfo=timezone.utc)
+            orden["hasta"], datetime(2026, 12, 20, 3, 0, 0, tzinfo=timezone.utc)
         )
 
     def test_fecha_en_formato_local(self):
@@ -56,7 +56,7 @@ class TestValidarOrden(unittest.TestCase):
             {"accion": "cerrar", "hasta_fecha": "20/12/2026"}, AHORA
         )
         self.assertEqual(
-            orden["hasta"], datetime(2026, 12, 21, 2, 59, 59, tzinfo=timezone.utc)
+            orden["hasta"], datetime(2026, 12, 20, 3, 0, 0, tzinfo=timezone.utc)
         )
 
     def test_cierre_sin_plazo(self):
@@ -151,7 +151,7 @@ class TestInterpretar(unittest.TestCase):
         self.assertEqual(res["orden"]["accion"], "cerrar")
         self.assertEqual(
             res["orden"]["hasta"],
-            datetime(2026, 12, 14, 2, 59, 59, tzinfo=timezone.utc),
+            datetime(2026, 12, 13, 3, 0, 0, tzinfo=timezone.utc),
         )
 
     def test_sin_ia_igual_entiende_frase_clara(self):
@@ -175,7 +175,7 @@ class TestInterpretarLocal(unittest.TestCase):
         self.assertEqual(orden["accion"], "cerrar")
         self.assertEqual(
             orden["hasta"],
-            datetime(2026, 12, 14, 2, 59, 59, tzinfo=timezone.utc),
+            datetime(2026, 12, 13, 3, 0, 0, tzinfo=timezone.utc),
         )
 
     def test_orden_de_cierre(self):
@@ -218,6 +218,67 @@ class TestInterpretarLocal(unittest.TestCase):
 
     def test_sin_tema_no_actua(self):
         self.assertIsNone(control_ia.interpretar_local("cerrá el ticket", AHORA))
+
+    def test_apertura_programada_con_fecha_explicita(self):
+        orden = control_ia.interpretar_local(
+            "Las postulaciones abrirán el lunes 14 de diciembre", AHORA
+        )
+        self.assertEqual(orden["accion"], "cerrar")
+        # Lunes 14/12 00:00 en UTC-3 == 14/12 03:00 UTC.
+        self.assertEqual(
+            orden["hasta"],
+            datetime(2026, 12, 14, 3, 0, 0, tzinfo=timezone.utc),
+        )
+
+    def test_apertura_programada_por_dia_de_semana(self):
+        orden = control_ia.interpretar_local("las entrevistas abren el lunes", AHORA)
+        self.assertEqual(orden["accion"], "cerrar")
+        self.assertEqual(
+            orden["hasta"],
+            datetime(2026, 12, 14, 3, 0, 0, tzinfo=timezone.utc),
+        )
+
+    def test_apertura_programada_manana(self):
+        orden = control_ia.interpretar_local("las entrevistas abrirán mañana", AHORA)
+        self.assertEqual(orden["accion"], "cerrar")
+        self.assertEqual(
+            orden["hasta"],
+            datetime(2026, 12, 13, 3, 0, 0, tzinfo=timezone.utc),
+        )
+
+    def test_hora_espanola_se_respeta(self):
+        orden = control_ia.interpretar_local(
+            "las postulaciones abrirán el lunes 14 de diciembre a las 20:00 "
+            "hora española",
+            AHORA,
+        )
+        self.assertEqual(orden["accion"], "cerrar")
+        # 14/12 20:00 CET (+01:00) == 14/12 19:00 UTC.
+        self.assertEqual(
+            orden["hasta"],
+            datetime(2026, 12, 14, 19, 0, 0, tzinfo=timezone.utc),
+        )
+
+    def test_hora_sin_zona_usa_argentina(self):
+        orden = control_ia.interpretar_local(
+            "las postulaciones abrirán el lunes 14 a las 20:00", AHORA
+        )
+        # 14/12 20:00 UTC-3 == 14/12 23:00 UTC.
+        self.assertEqual(
+            orden["hasta"],
+            datetime(2026, 12, 14, 23, 0, 0, tzinfo=timezone.utc),
+        )
+
+    def test_hora_espanola_en_verano_usa_cest(self):
+        orden = control_ia.interpretar_local(
+            "las entrevistas abrirán el 14 de julio a las 20:00 hora española",
+            AHORA,
+        )
+        # 14/7/2027 20:00 CEST (+02:00) == 14/7/2027 18:00 UTC.
+        self.assertEqual(
+            orden["hasta"],
+            datetime(2027, 7, 14, 18, 0, 0, tzinfo=timezone.utc),
+        )
 
 
 if __name__ == "__main__":

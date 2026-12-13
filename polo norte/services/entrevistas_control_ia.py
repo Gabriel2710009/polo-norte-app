@@ -11,6 +11,7 @@ import logging
 import re
 import unicodedata
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from services.ai_applications import provider
 
@@ -21,9 +22,14 @@ ACCIONES = ("cerrar", "abrir", "consultar", "ninguna")
 # Techo de seguridad para un cierre por tiempo: un año.
 MAX_DIAS = 365
 
-# Argentina no aplica horario de verano: una fecha sin hora vence al final
+# Argentina no aplica horario de verano: una fecha sin hora vence al inicio
 # de ese día local, no a medianoche UTC.
 ZONA_HORARIA = timezone(timedelta(hours=-3))
+# Si el admin aclara "hora española", se respeta Europe/Madrid (con CET/CEST).
+try:
+    ZONA_ESPANA = ZoneInfo("Europe/Madrid")
+except Exception:  # sin base horaria IANA: se usa CET fijo
+    ZONA_ESPANA = timezone(timedelta(hours=1))
 
 
 def _ahora() -> datetime:
@@ -61,9 +67,9 @@ def _parsear_fecha(valor, ahora: datetime) -> datetime | None:
                     continue
             if fecha is None:
                 return None
-            # Fecha sin hora: vale hasta el final de ese día local.
+            # Fecha sin hora: el día empieza a las 00:00 local.
             fecha = fecha.replace(
-                hour=23, minute=59, second=59, tzinfo=ZONA_HORARIA
+                hour=0, minute=0, second=0, tzinfo=ZONA_HORARIA
             )
         else:
             try:
@@ -125,6 +131,10 @@ _NUMEROS = {
     "veinte": 20, "treinta": 30,
 }
 
+_RE_APERTURA_FUTURA = re.compile(
+    r"\b(abriran|abrira|abriremos|abren|reabren|reabriran|reabrira|vuelven|"
+    r"vuelve|se abre|estaran abiertas|van a abrir)\b"
+)
 _RE_TEMA = re.compile(r"\b(entrevistas?|postulaciones?)\b")
 _RE_CIERRE_IMPERATIVO = re.compile(
     r"\b(cerra|cierra|cerrar|cerremos|pausa|pausar|suspende|suspender)\b"
@@ -142,7 +152,6 @@ _RE_DURACION = re.compile(
     r"once|doce|trece|catorce|quince|veinte|treinta)\s*"
     r"(dias?|semanas?|horas?|meses?)"
 )
-_RE_FECHA = re.compile(r"\b(\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{2,4})\b")
 
 
 def _normalizar(texto: str) -> str:
@@ -151,17 +160,126 @@ def _normalizar(texto: str) -> str:
     return re.sub(r"\s+", " ", sin_tildes.lower()).strip()
 
 
-def _fin_del_dia(ahora: datetime, dias: int) -> datetime:
-    objetivo = (ahora + timedelta(days=dias)).astimezone(ZONA_HORARIA)
-    fin = objetivo.replace(hour=23, minute=59, second=59, microsecond=0)
-    return min(fin.astimezone(timezone.utc), ahora + timedelta(days=MAX_DIAS))
+_MESES = {
+    "enero": 1, "febrero": 2, "marzo": 3, "abril": 4, "mayo": 5,
+    "junio": 6, "julio": 7, "agosto": 8, "septiembre": 9, "setiembre": 9,
+    "octubre": 10, "noviembre": 11, "diciembre": 12,
+}
+_DIAS_SEMANA = {
+    "lunes": 0, "martes": 1, "miercoles": 2, "jueves": 3,
+    "viernes": 4, "sabado": 5, "domingo": 6,
+}
+_RE_ZONA_ESPANA = re.compile(
+    r"\b(hora (?:espanola|de espana)|espana|madrid|cet|cest)\b"
+)
+_RE_HORA = re.compile(
+    r"\b(?:a las|alas|las)\s+(\d{1,2})(?::(\d{2}))?\b"
+    r"|\b(\d{1,2}):(\d{2})\b"
+    r"|\b(\d{1,2})\s*(?:hs?|horas?)\b"
+)
+
+
+def _hora_del_texto(texto: str) -> tuple[int | None, int]:
+    for match in _RE_HORA.finditer(texto):
+        h1, m1, h2, m2, h3 = match.groups()
+        if h1 is not None:
+            hora, minuto = int(h1), int(m1 or 0)
+        elif h2 is not None:
+            hora, minuto = int(h2), int(m2)
+        else:
+            hora, minuto = int(h3), 0
+        if 0 <= hora <= 23 and 0 <= minuto <= 59:
+            return hora, minuto
+    return None, 0
+
+
+def _zona_y_hora(texto: str):
+    zona = ZONA_ESPANA if _RE_ZONA_ESPANA.search(texto) else ZONA_HORARIA
+    hora, minuto = _hora_del_texto(texto)
+    return zona, hora, minuto
+
+
+def _inicio_del_dia(ahora: datetime, dias: int, texto: str = "") -> datetime:
+    zona, hora, minuto = _zona_y_hora(texto)
+    objetivo = (ahora + timedelta(days=dias)).astimezone(zona)
+    inicio = objetivo.replace(
+        hour=hora or 0, minute=minuto, second=0, microsecond=0
+    )
+    return min(inicio.astimezone(timezone.utc), ahora + timedelta(days=MAX_DIAS))
+
+
+def _fecha_del_texto(texto: str, ahora: datetime) -> datetime | None:
+    """Resuelve '14 de diciembre', '14/12', 'lunes'... al inicio de ese día."""
+    zona, hora, minuto = _zona_y_hora(texto)
+    ahora_local = ahora.astimezone(zona)
+    anio = ahora_local.year
+    fecha = None
+
+    match = re.search(r"\b(\d{4})-(\d{2})-(\d{2})\b", texto)
+    if match:
+        try:
+            fecha = datetime(
+                int(match.group(1)), int(match.group(2)), int(match.group(3)),
+                tzinfo=zona,
+            )
+        except ValueError:
+            fecha = None
+    if fecha is None:
+        match = re.search(r"\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b", texto)
+        if match:
+            dia, mes = int(match.group(1)), int(match.group(2))
+            bruto_anio = match.group(3)
+            if bruto_anio:
+                anio = int(bruto_anio) + (2000 if len(bruto_anio) == 2 else 0)
+            try:
+                fecha = datetime(anio, mes, dia, tzinfo=zona)
+            except ValueError:
+                fecha = None
+    if fecha is None:
+        match = re.search(
+            r"\b(\d{1,2})\s+de\s+([a-z]+)(?:\s+de\s+(\d{4}))?", texto
+        )
+        if match and match.group(2) in _MESES:
+            anio = int(match.group(3)) if match.group(3) else anio
+            try:
+                fecha = datetime(
+                    anio, _MESES[match.group(2)], int(match.group(1)),
+                    tzinfo=zona,
+                )
+            except ValueError:
+                fecha = None
+    if fecha is None:
+        for nombre, indice in _DIAS_SEMANA.items():
+            if re.search(rf"\b{nombre}\b", texto):
+                dias = (indice - ahora_local.weekday()) % 7
+                if dias == 0:
+                    dias = 7
+                objetivo = ahora_local + timedelta(days=dias)
+                fecha = objetivo.replace(
+                    hour=0, minute=0, second=0, microsecond=0
+                )
+                break
+
+    if fecha is None:
+        return None
+    fecha = fecha.replace(
+        hour=hora or 0, minute=minuto, second=0, microsecond=0
+    )
+    if fecha <= ahora and not re.search(r"\b\d{4}\b", texto):
+        try:
+            fecha = fecha.replace(year=fecha.year + 1)
+        except ValueError:
+            fecha = fecha + timedelta(days=365)
+    if fecha <= ahora:
+        return None
+    return min(fecha.astimezone(timezone.utc), ahora + timedelta(days=MAX_DIAS))
 
 
 def _hasta_del_texto(texto: str, ahora: datetime) -> datetime | None:
     if re.search(r"\bpasado manana\b", texto):
-        return _fin_del_dia(ahora, 2)
+        return _inicio_del_dia(ahora, 2, texto)
     if re.search(r"\bmanana\b", texto):
-        return _fin_del_dia(ahora, 1)
+        return _inicio_del_dia(ahora, 1, texto)
     match = _RE_DURACION.search(texto)
     if match:
         bruto, unidad = match.group(1), match.group(2)
@@ -176,10 +294,7 @@ def _hasta_del_texto(texto: str, ahora: datetime) -> datetime | None:
             else:
                 delta = timedelta(days=30 * cantidad)
             return min(ahora + delta, ahora + timedelta(days=MAX_DIAS))
-    match = _RE_FECHA.search(texto)
-    if match:
-        return _parsear_fecha(match.group(1), ahora)
-    return None
+    return _fecha_del_texto(texto, ahora)
 
 
 def interpretar_local(texto: str, ahora: datetime | None = None) -> dict | None:
@@ -199,6 +314,14 @@ def interpretar_local(texto: str, ahora: datetime | None = None) -> dict | None:
 
     if cierra_orden or (cierra_estado and not es_pregunta):
         accion = "cerrar"
+    elif _RE_APERTURA_FUTURA.search(normalizado):
+        fecha = _hasta_del_texto(normalizado, ahora)
+        if fecha is not None:
+            # "Abrirán el lunes" = cerradas hasta el inicio del lunes.
+            return {
+                "accion": "cerrar", "hasta": fecha, "motivo": "", "reply": "",
+            }
+        accion = "abrir"
     elif abre_orden or (abre_estado and not es_pregunta):
         accion = "abrir"
     elif es_pregunta or _RE_CONSULTA.search(normalizado):
@@ -230,6 +353,15 @@ def _system_prompt(ahora: datetime) -> str:
         "- Aunque el admin lo diga como afirmación y no como orden, si dice "
         "que las entrevistas están cerradas (o abiertas), aplicá esa acción: "
         "«Las postulaciones están cerradas hasta mañana» → cerrar, dias 1.\n"
+        "- Si dice cuándo VAN A ABRIR, dejalo cerrado hasta ese momento: "
+        "«Las postulaciones abrirán el lunes 14 de diciembre» → cerrar con "
+        "hasta_fecha \"2026-12-14\".\n"
+        "- Una fecha sin hora es el INICIO de ese día (00:00 de Argentina), "
+        "nunca el final: el lunes 14 a las 23:59 ya sería martes 15.\n"
+        "- Por defecto usá hora de Argentina (UTC-3). Si el admin aclara "
+        "«hora española», Madrid, CET o CEST, usá Europe/Madrid.\n"
+        "- Si da una hora («a las 20:00»), respetala en hasta_fecha con hora "
+        "y offset, por ejemplo \"2026-12-14T20:00:00+01:00\".\n"
         "- Para plazos relativos usá dias/horas/minutos, NUNCA hasta_fecha: "
         "«mañana» = 1 día, «pasado mañana» = 2 días, «una semana» = 7 días, "
         "«en 24 horas» = 24 horas.\n"
