@@ -1,0 +1,108 @@
+import asyncio
+import os
+import sys
+import unittest
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, patch
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from services import entrevistas_control_ia as control_ia
+
+AHORA = datetime(2026, 12, 12, 15, 0, tzinfo=timezone.utc)
+CONFIG = {"model": "test", "nvidia_endpoint": "http://test"}
+
+
+class TestValidarOrden(unittest.TestCase):
+
+    def test_cierre_con_dias(self):
+        orden = control_ia.validar_orden(
+            {"accion": "cerrar", "dias": 7}, AHORA
+        )
+        self.assertEqual(orden["accion"], "cerrar")
+        self.assertEqual(orden["hasta"], AHORA + timedelta(days=7))
+
+    def test_cierre_con_horas(self):
+        orden = control_ia.validar_orden(
+            {"accion": "cerrar", "horas": 24, "minutos": 30}, AHORA
+        )
+        self.assertEqual(orden["hasta"], AHORA + timedelta(hours=24, minutes=30))
+
+    def test_cierre_con_fecha_explicita(self):
+        orden = control_ia.validar_orden(
+            {"accion": "cerrar", "hasta_fecha": "2026-12-20"}, AHORA
+        )
+        self.assertEqual(orden["hasta"], datetime(2026, 12, 20, tzinfo=timezone.utc))
+
+    def test_fecha_pasada_se_ignora(self):
+        orden = control_ia.validar_orden(
+            {"accion": "cerrar", "hasta_fecha": "2026-01-01", "dias": 3}, AHORA
+        )
+        self.assertEqual(orden["hasta"], AHORA + timedelta(days=3))
+
+    def test_cierre_sin_plazo(self):
+        orden = control_ia.validar_orden({"accion": "cerrar"}, AHORA)
+        self.assertIsNone(orden["hasta"])
+
+    def test_plazo_se_acota_a_un_anio(self):
+        orden = control_ia.validar_orden(
+            {"accion": "cerrar", "dias": 9999}, AHORA
+        )
+        self.assertEqual(orden["hasta"], AHORA + timedelta(days=control_ia.MAX_DIAS))
+
+    def test_abrir_ignora_la_fecha(self):
+        orden = control_ia.validar_orden(
+            {"accion": "abrir", "dias": 7}, AHORA
+        )
+        self.assertEqual(orden["accion"], "abrir")
+        self.assertIsNone(orden["hasta"])
+
+    def test_accion_desconocida_es_ninguna(self):
+        self.assertEqual(
+            control_ia.validar_orden({"accion": "borrar_todo"}, AHORA)["accion"],
+            "ninguna",
+        )
+
+    def test_no_dict(self):
+        self.assertEqual(control_ia.validar_orden(None, AHORA)["accion"], "ninguna")
+
+    def test_recorta_motivo_y_reply(self):
+        orden = control_ia.validar_orden(
+            {"accion": "ninguna", "motivo": "x" * 500, "reply": "y" * 900}, AHORA
+        )
+        self.assertEqual(len(orden["motivo"]), 200)
+        self.assertEqual(len(orden["reply"]), 500)
+
+
+class TestInterpretar(unittest.TestCase):
+
+    def test_proveedor_no_disponible(self):
+        with patch.object(control_ia.provider, "disponible", return_value=False):
+            res = asyncio.run(control_ia.interpretar("hola", {}, CONFIG, AHORA))
+        self.assertFalse(res["ok"])
+
+    def test_ia_responde_orden_valida(self):
+        respuesta = {
+            "ok": True,
+            "data": {"accion": "cerrar", "dias": 7, "reply": "listo"},
+        }
+        with patch.object(control_ia.provider, "disponible", return_value=True), \
+             patch.object(control_ia.provider, "chat", AsyncMock(return_value=respuesta)) as chat:
+            res = asyncio.run(
+                control_ia.interpretar("cerra 7 dias", {"abiertas": True}, CONFIG, AHORA)
+            )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["orden"]["hasta"], AHORA + timedelta(days=7))
+        chat.assert_awaited_once()
+
+    def test_ia_falla(self):
+        with patch.object(control_ia.provider, "disponible", return_value=True), \
+             patch.object(control_ia.provider, "chat",
+                          AsyncMock(return_value={"ok": False, "error": "timeout"})):
+            res = asyncio.run(control_ia.interpretar("hola", {}, CONFIG, AHORA))
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["error"], "timeout")
+
+
+if __name__ == "__main__":
+    unittest.main()

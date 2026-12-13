@@ -12,6 +12,7 @@ import re
 from datetime import datetime, timezone
 
 from database import ai_applications_db as db
+from services import entrevistas_control as control_entrevistas
 from services.ai_applications import (
     actions, conversation, decision as decision_module, extraction, messages,
     notifications, prompts, provider, security, tools,
@@ -234,6 +235,42 @@ async def _hablar(application_id, canal, config, texto, proposito,
         return {"status": "ERROR", "detail": str(e)}
 
 
+# Avisos de "entrevistas cerradas" ya enviados en esta sesión, para no
+# repetirlos en cada mensaje del mismo ticket mientras dure el cierre.
+_AVISADOS_ENTREVISTAS_CERRADAS: set[str] = set()
+
+
+async def _avisar_entrevistas_cerradas(
+    application_id, channel, config, original_id, bot,
+):
+    """Avisa una vez por cierre que las entrevistas están cerradas.
+
+    Devuelve el resultado del envío, o None si están abiertas.
+    """
+    efectivo = control_entrevistas.estado_efectivo(
+        control_entrevistas.estado_actual()
+    )
+    if efectivo["abiertas"]:
+        return None
+    marca = str(
+        efectivo.get("actualizado_en")
+        or efectivo.get("hasta")
+        or "sin-fecha"
+    )
+    clave = f"{application_id}:{marca}"
+    if clave in _AVISADOS_ENTREVISTAS_CERRADAS:
+        return {"status": "OMITIDO", "detail": "aviso ya enviado"}
+    _AVISADOS_ENTREVISTAS_CERRADAS.add(clave)
+    if len(_AVISADOS_ENTREVISTAS_CERRADAS) > 500:
+        _AVISADOS_ENTREVISTAS_CERRADAS.clear()
+    return await _hablar(
+        application_id, channel, config,
+        control_entrevistas.mensaje_cierre(efectivo), "REPLY",
+        referencia=f"entrevistas-cerradas:{marca}",
+        reply_to=original_id, bot=bot,
+    )
+
+
 _SOLICITAR_ENTREVISTA = re.compile(
     r"(?:d[oó]nde|solicit\w*|pedir|pido)\s+(?:la\s+)?entrevista|"
     r"c[oó]mo\s+sigo|siguiente\s+paso|ahora\s+qu[eé]",
@@ -282,6 +319,24 @@ async def procesar(application_id, config, bot=None, channel=None):
     pedir_plantilla = conversation.es_solicitud_plantilla(ultimo_contenido)
     original_id = str(eventos[-1].get("message_id")) if eventos else None
     clasificacion = security.clasificar(texto)
+
+    # Entrevistas cerradas: se avisa y no se sigue con la conversación
+    # automática. Un mensaje sospechoso sí pasa por el flujo de seguridad.
+    if eventos and not (
+        clasificacion["injection"]
+        or clasificacion["insult"]
+        or clasificacion["dudoso"]
+    ):
+        aviso_cierre = await _avisar_entrevistas_cerradas(
+            application_id, channel, config, original_id, bot,
+        )
+        if aviso_cierre is not None:
+            return {
+                "omitido": True,
+                "motivo": "entrevistas_cerradas",
+                "mensajes": {"REPLY": aviso_cierre},
+            }
+
     preguntas_previas = db.obtener_preguntas(application_id)
 
     campos_previos = {
