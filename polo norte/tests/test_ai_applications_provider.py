@@ -409,6 +409,43 @@ class TestProveedor(unittest.TestCase):
             "nvidia/nemotron-3.5-lightning-30b-a3b",
         ])
 
+    def test_chat_json_pasa_al_siguiente_modelo_si_el_contenido_es_invalido(self):
+        config = dict(
+            CONFIG, max_retries=1,
+            fallback_models=["nvidia/nemotron-3.5-lightning-30b-a3b"],
+        )
+        modelos = []
+
+        def urlopen(req, timeout=None):
+            modelo = json.loads(req.data)["model"]
+            modelos.append(modelo)
+            if modelo == "nvidia/nemotron-3-ultra-550b-a55b":
+                return _respuesta("esto no es json")
+            return _respuesta('{"accion": "abrir"}')
+
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake"}, clear=False), \
+             patch("urllib.request.urlopen", side_effect=urlopen), \
+             patch("asyncio.sleep", new_callable=AsyncMock):
+            res = asyncio.run(provider.chat_json({"m": "x"}, config, "sys"))
+        self.assertTrue(res["ok"], res["error"])
+        self.assertEqual(res["data"]["accion"], "abrir")
+        # Una respuesta inválida no se reintenta contra el mismo modelo.
+        self.assertEqual(modelos, [
+            "nvidia/nemotron-3-ultra-550b-a55b",
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
+        ])
+
+    def test_chat_json_falla_si_todos_responden_mal(self):
+        config = dict(
+            CONFIG, max_retries=0,
+            fallback_models=["nvidia/nemotron-3.5-lightning-30b-a3b"],
+        )
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake"}, clear=False), \
+             patch("urllib.request.urlopen", return_value=_respuesta("nada de json")):
+            res = asyncio.run(provider.chat_json({"m": "x"}, config, "sys"))
+        self.assertFalse(res["ok"])
+        self.assertIn("CONTENIDO_INVALIDO", res["error"] or "")
+
 
 if __name__ == "__main__":
     unittest.main()

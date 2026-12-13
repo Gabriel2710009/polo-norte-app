@@ -19,7 +19,8 @@ logger = logging.getLogger("EntrevistasControl")
 CLAVE_ESTADO = "entrevistas_control"
 
 # Canales del flujo de entrevistas.
-CANAL_ESPERA_ENTREVISTA_ID = 1381196984324456458
+# Los postulantes abren sus tickets de postulación acá:
+CANAL_TICKETS_POSTULACION_ID = 1307603406596214804
 CANAL_ANUNCIOS_ENTREVISTAS_ID = 1392047117010473073
 
 
@@ -240,7 +241,7 @@ def mensaje_cierre(estado) -> str:
 def mensaje_reapertura() -> str:
     return (
         "¡Volvieron las entrevistas! 🚀 "
-        f"Si querés postularte, escribinos en <#{CANAL_ESPERA_ENTREVISTA_ID}> "
+        f"Si querés postularte, abrí tu ticket en <#{CANAL_TICKETS_POSTULACION_ID}> "
         "y con gusto te damos una mano. ¡Muchos éxitos!"
     )
 
@@ -250,8 +251,8 @@ def mensaje_estado(estado) -> str:
     efectivo = estado_efectivo(estado)
     if efectivo["abiertas"]:
         return (
-            "¡Buenas! Las entrevistas están abiertas: podés postularte en "
-            f"<#{CANAL_ESPERA_ENTREVISTA_ID}>. ¡Te esperamos! 🚀"
+            "¡Buenas! Las entrevistas están abiertas: podés abrir tu ticket en "
+            f"<#{CANAL_TICKETS_POSTULACION_ID}>. ¡Te esperamos! 🚀"
         )
     return mensaje_cierre(efectivo)
 

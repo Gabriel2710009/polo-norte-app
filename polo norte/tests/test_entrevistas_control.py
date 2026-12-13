@@ -167,10 +167,13 @@ class TestMensajes(unittest.TestCase):
     def test_reapertura(self):
         texto = control.mensaje_reapertura()
         self.assertIn("Volvieron las entrevistas", texto)
+        self.assertIn("1307603406596214804", texto)
+        self.assertNotIn("1381196984324456458", texto)
 
     def test_estado_abierto(self):
         texto = control.mensaje_estado(control.estado_por_defecto())
         self.assertIn("están abiertas", texto)
+        self.assertIn("1307603406596214804", texto)
 
     def test_estado_cerrado_usa_aviso_de_cierre(self):
         texto = control.mensaje_estado({"abiertas": False, "hasta": None})

@@ -93,8 +93,13 @@ def _modelos(config, dificultad="dificil"):
     return modelos
 
 
-async def _completar(cuerpo, config, dificultad="dificil"):
-    """POST al endpoint con reintentos y fallback de modelos. Devuelve (mensaje, tokens)."""
+async def _completar(cuerpo, config, dificultad="dificil", validar=None):
+    """POST al endpoint con reintentos y fallback de modelos. Devuelve (mensaje, tokens).
+
+    `validar`, si se pasa, recibe el mensaje ya recibido y debe lanzar una
+    excepción si el contenido no sirve: en ese caso se pasa al siguiente
+    modelo en vez de devolver una respuesta inservible.
+    """
     url = f"{str(config['nvidia_endpoint']).rstrip('/')}/chat/completions"
     cabeceras = {
         "Content-Type": "application/json",
@@ -116,6 +121,18 @@ async def _completar(cuerpo, config, dificultad="dificil"):
                 mensaje = crudo["choices"][0]["message"]
                 tokens = (crudo.get("usage") or {}).get("total_tokens", 0)
                 _uso["tokens"] += int(tokens or 0)
+                if validar is not None:
+                    try:
+                        validar(mensaje)
+                    except Exception as e:
+                        ultimo = f"CONTENIDO_INVALIDO: {e}"
+                        logger.warning(
+                            "[AI] respuesta_invalida model=%s intento=%s error=%s",
+                            modelo, intento + 1, e,
+                        )
+                        # El modelo respondió, pero mal: no vale reintentar lo
+                        # mismo, se prueba el siguiente modelo.
+                        break
                 logger.info(
                     "[AI] respuesta_recibida model=%s intento=%s tokens=%s",
                     modelo, intento + 1, tokens,
@@ -214,6 +231,13 @@ async def analyze(payload, config, system_prompt=None, tools=None):
         return {"ok": False, "data": None, "error": str(e)}
 
 
+def _validar_json_mensaje(mensaje):
+    data = _extraer_json(_normalizar_contenido(mensaje))
+    if not isinstance(data, dict):
+        raise ProviderError("JSON_NO_OBJETO")
+    return data
+
+
 async def chat_json(payload, config, system_prompt, max_tokens=None,
                     dificultad="facil"):
     """Conversación libre que devuelve el JSON crudo, sin exigir 'reply'.
@@ -243,10 +267,9 @@ async def chat_json(payload, config, system_prompt, max_tokens=None,
             },
             config,
             dificultad=dificultad,
+            validar=_validar_json_mensaje,
         )
-        data = _extraer_json(_normalizar_contenido(mensaje))
-        if not isinstance(data, dict):
-            raise ProviderError("JSON_NO_OBJETO")
+        data = _validar_json_mensaje(mensaje)
         return {"ok": True, "data": data, "error": None}
     except Exception as e:
         logger.warning("[AI] chat_json_no_disponible error=%s", e)
