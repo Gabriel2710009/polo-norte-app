@@ -107,9 +107,8 @@ async def _completar(cuerpo, config, dificultad="dificil"):
     for indice, modelo in enumerate(modelos):
         cuerpo["model"] = modelo
         datos = json.dumps(cuerpo, ensure_ascii=False).encode("utf-8")
-        # El principal agota los reintentos; cada fallback se prueba una vez.
-        intentos_modelo = intentos if indice == 0 else 0
-        for intento in range(intentos_modelo + 1):
+        # Cada modelo agota sus reintentos antes de pasar al siguiente.
+        for intento in range(intentos + 1):
             _uso["llamadas"] += 1
             try:
                 req = urllib_request.Request(url, data=datos, headers=cabeceras, method="POST")
@@ -124,14 +123,14 @@ async def _completar(cuerpo, config, dificultad="dificil"):
                 return mensaje, tokens
             except urllib_error.HTTPError as e:
                 ultimo = f"HTTP_{e.code}"
-                if e.code not in (429, 500, 502, 503, 504) or intento == intentos_modelo:
+                if e.code not in (429, 500, 502, 503, 504) or intento == intentos:
                     break
                 await asyncio.sleep(min(2 ** intento, 8))
             except Exception as e:
                 ultimo = str(e)
                 # Un timeout no se reintenta contra el mismo modelo: se pasa
                 # directo al fallback.
-                if intento == intentos_modelo or _es_timeout(e):
+                if intento == intentos or _es_timeout(e):
                     break
                 await asyncio.sleep(min(2 ** intento, 8))
         if indice < len(modelos) - 1:
@@ -215,10 +214,15 @@ async def analyze(payload, config, system_prompt=None, tools=None):
         return {"ok": False, "data": None, "error": str(e)}
 
 
-async def chat(payload, config, system_prompt):
-    """Conversación libre (staff/terceros). Devuelve {"ok", "reply", "error"}."""
+async def chat_json(payload, config, system_prompt, max_tokens=None,
+                    dificultad="facil"):
+    """Conversación libre que devuelve el JSON crudo, sin exigir 'reply'.
+
+    Útil para tareas estructuradas (interpretar órdenes) donde el modelo no
+    tiene por qué responder con un mensaje conversacional.
+    """
     if not disponible(config):
-        return {"ok": False, "reply": None, "error": "PROVEEDOR_NO_DISPONIBLE"}
+        return {"ok": False, "data": None, "error": "PROVEEDOR_NO_DISPONIBLE"}
     try:
         _controlar_presupuesto(config)
         mensaje, _ = await _completar(
@@ -228,24 +232,37 @@ async def chat(payload, config, system_prompt):
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": prompts.serializar(payload)},
                 ],
-                "temperature": 0.4,
-                "max_tokens": int(config.get("max_chat_tokens", 300)),
+                "temperature": 0,
+                "max_tokens": int(
+                    max_tokens or config.get("max_chat_tokens", 300)
+                ),
                 "response_format": {"type": "json_object"},
                 "chat_template_kwargs": {
                     "enable_thinking": bool(config.get("thinking_enabled", False))
                 },
             },
             config,
-            dificultad="facil",
+            dificultad=dificultad,
         )
         data = _extraer_json(_normalizar_contenido(mensaje))
-        reply = data.get("reply") if isinstance(data, dict) else None
-        if not isinstance(reply, str) or not reply.strip():
-            raise ProviderError("REPLY_VACIO")
-        return {"ok": True, "reply": reply.strip(), "data": data, "error": None}
+        if not isinstance(data, dict):
+            raise ProviderError("JSON_NO_OBJETO")
+        return {"ok": True, "data": data, "error": None}
     except Exception as e:
-        logger.warning("[AI] chat_no_disponible error=%s", e)
-        return {"ok": False, "reply": None, "error": str(e)}
+        logger.warning("[AI] chat_json_no_disponible error=%s", e)
+        return {"ok": False, "data": None, "error": str(e)}
+
+
+async def chat(payload, config, system_prompt):
+    """Conversación libre (staff/terceros). Devuelve {"ok", "reply", "error"}."""
+    res = await chat_json(payload, config, system_prompt)
+    if not res["ok"]:
+        return {"ok": False, "reply": None, "error": res["error"]}
+    reply = res["data"].get("reply")
+    if not isinstance(reply, str) or not reply.strip():
+        logger.warning("[AI] chat_no_disponible error=REPLY_VACIO")
+        return {"ok": False, "reply": None, "error": "REPLY_VACIO"}
+    return {"ok": True, "reply": reply.strip(), "data": res["data"], "error": None}
 
 
 async def continuar(mensajes, config):

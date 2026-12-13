@@ -32,13 +32,32 @@ class TestValidarOrden(unittest.TestCase):
         orden = control_ia.validar_orden(
             {"accion": "cerrar", "hasta_fecha": "2026-12-20"}, AHORA
         )
-        self.assertEqual(orden["hasta"], datetime(2026, 12, 20, tzinfo=timezone.utc))
+        self.assertEqual(
+            orden["hasta"], datetime(2026, 12, 21, 2, 59, 59, tzinfo=timezone.utc)
+        )
 
     def test_fecha_pasada_se_ignora(self):
         orden = control_ia.validar_orden(
             {"accion": "cerrar", "hasta_fecha": "2026-01-01", "dias": 3}, AHORA
         )
         self.assertEqual(orden["hasta"], AHORA + timedelta(days=3))
+
+    def test_fecha_sin_hora_vence_al_final_del_dia_argentino(self):
+        orden = control_ia.validar_orden(
+            {"accion": "cerrar", "hasta_fecha": "2026-12-20"}, AHORA
+        )
+        # 20/12 23:59:59 en UTC-3 == 21/12 02:59:59 UTC
+        self.assertEqual(
+            orden["hasta"], datetime(2026, 12, 21, 2, 59, 59, tzinfo=timezone.utc)
+        )
+
+    def test_fecha_en_formato_local(self):
+        orden = control_ia.validar_orden(
+            {"accion": "cerrar", "hasta_fecha": "20/12/2026"}, AHORA
+        )
+        self.assertEqual(
+            orden["hasta"], datetime(2026, 12, 21, 2, 59, 59, tzinfo=timezone.utc)
+        )
 
     def test_cierre_sin_plazo(self):
         orden = control_ia.validar_orden({"accion": "cerrar"}, AHORA)
@@ -87,7 +106,8 @@ class TestInterpretar(unittest.TestCase):
             "data": {"accion": "cerrar", "dias": 7, "reply": "listo"},
         }
         with patch.object(control_ia.provider, "disponible", return_value=True), \
-             patch.object(control_ia.provider, "chat", AsyncMock(return_value=respuesta)) as chat:
+             patch.object(control_ia.provider, "chat_json",
+                          AsyncMock(return_value=respuesta)) as chat:
             res = asyncio.run(
                 control_ia.interpretar("cerra 7 dias", {"abiertas": True}, CONFIG, AHORA)
             )
@@ -96,12 +116,25 @@ class TestInterpretar(unittest.TestCase):
         chat.assert_awaited_once()
 
     def test_ia_falla(self):
+        fallo = {"ok": False, "data": None, "error": "timeout"}
         with patch.object(control_ia.provider, "disponible", return_value=True), \
-             patch.object(control_ia.provider, "chat",
-                          AsyncMock(return_value={"ok": False, "error": "timeout"})):
+             patch.object(control_ia.provider, "chat_json",
+                          AsyncMock(return_value=fallo)) as chat:
             res = asyncio.run(control_ia.interpretar("hola", {}, CONFIG, AHORA))
         self.assertFalse(res["ok"])
         self.assertEqual(res["error"], "timeout")
+        self.assertEqual(chat.await_count, 2)
+
+    def test_reintenta_y_logra_la_orden(self):
+        fallo = {"ok": False, "data": None, "error": "RESPUESTA_SIN_JSON"}
+        exito = {"ok": True, "data": {"accion": "abrir"}, "error": None}
+        with patch.object(control_ia.provider, "disponible", return_value=True), \
+             patch.object(control_ia.provider, "chat_json",
+                          AsyncMock(side_effect=[fallo, exito])) as chat:
+            res = asyncio.run(control_ia.interpretar("abrí", {}, CONFIG, AHORA))
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["orden"]["accion"], "abrir")
+        self.assertEqual(chat.await_count, 2)
 
 
 if __name__ == "__main__":

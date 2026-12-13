@@ -260,11 +260,13 @@ class TestProveedor(unittest.TestCase):
              patch("asyncio.sleep", new_callable=AsyncMock):
             res = analyze_sync({"mensajes": "x"}, config)
         self.assertFalse(res["ok"])
-        # max_retries=1: 2 intentos del principal + 1 de cada fallback.
+        # max_retries=1: 2 intentos de cada modelo antes de pasar al siguiente.
         self.assertEqual(modelos, [
             "nvidia/nemotron-3-ultra-550b-a55b",
             "nvidia/nemotron-3-ultra-550b-a55b",
             "nvidia/nemotron-3.5-bolt-e4b",
+            "nvidia/nemotron-3.5-bolt-e4b",
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
             "nvidia/nemotron-3.5-lightning-30b-a3b",
         ])
 

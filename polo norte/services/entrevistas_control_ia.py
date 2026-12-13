@@ -8,6 +8,7 @@ por `validar_orden`.
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 
 from services.ai_applications import provider
@@ -18,6 +19,10 @@ ACCIONES = ("cerrar", "abrir", "consultar", "ninguna")
 
 # Techo de seguridad para un cierre por tiempo: un año.
 MAX_DIAS = 365
+
+# Argentina no aplica horario de verano: una fecha sin hora vence al final
+# de ese día local, no a medianoche UTC.
+ZONA_HORARIA = timezone(timedelta(hours=-3))
 
 
 def _ahora() -> datetime:
@@ -41,11 +46,27 @@ def _parsear_fecha(valor, ahora: datetime) -> datetime | None:
         texto = str(valor).strip()
         if not texto:
             return None
-        try:
-            fecha = datetime.fromisoformat(texto.replace("Z", "+00:00"))
-        except ValueError:
+        solo_fecha = bool(
+            re.fullmatch(r"\d{4}-\d{2}-\d{2}", texto)
+            or re.fullmatch(r"\d{2}/\d{2}/\d{4}", texto)
+        )
+        if solo_fecha:
+            fecha = None
+            for formato in ("%Y-%m-%d", "%d/%m/%Y"):
+                try:
+                    fecha = datetime.strptime(texto, formato)
+                    break
+                except ValueError:
+                    continue
+            if fecha is None:
+                return None
+            # Fecha sin hora: vale hasta el final de ese día local.
+            fecha = fecha.replace(
+                hour=23, minute=59, second=59, tzinfo=ZONA_HORARIA
+            )
+        else:
             try:
-                fecha = datetime.strptime(texto, "%Y-%m-%d")
+                fecha = datetime.fromisoformat(texto.replace("Z", "+00:00"))
             except ValueError:
                 return None
     if fecha.tzinfo is None:
@@ -96,22 +117,28 @@ def _system_prompt(ahora: datetime) -> str:
     return (
         "Sos el asistente de administración de entrevistas de un servidor de "
         "Discord. Recibís un mensaje de un administrador y el estado actual, "
-        "y tenés que devolver SOLO un objeto JSON con esta forma:\n"
+        "y tenés que devolver SOLO un objeto JSON (sin texto extra) con esta "
+        "forma exacta:\n"
         '{"accion": "cerrar" | "abrir" | "consultar" | "ninguna", '
         '"dias": 0, "horas": 0, "minutos": 0, "hasta_fecha": null, '
         '"motivo": "", "reply": "respuesta breve y natural"}\n\n'
         "Reglas:\n"
-        "- «cerrá las entrevistas 7 días» → accion cerrar, dias 7.\n"
-        "- «cerradas hasta el 20/12» → accion cerrar y hasta_fecha en formato "
-        "YYYY-MM-DD si la fecha es clara.\n"
-        "- «cerradas» sin plazo → accion cerrar con dias 0 (hasta que se "
-        "vuelvan a abrir).\n"
+        "- Siempre incluí reply, aunque sea una frase corta.\n"
+        "- En este servidor «postulaciones» significa lo mismo que "
+        "«entrevistas».\n"
+        "- Para plazos relativos usá dias/horas/minutos, NUNCA hasta_fecha: "
+        "«mañana» = 1 día, «pasado mañana» = 2 días, «una semana» = 7 días, "
+        "«en 24 horas» = 24 horas.\n"
+        "- hasta_fecha solo para fechas explícitas del calendario "
+        "(«hasta el 20/12» → \"2026-12-20\").\n"
+        "- «cerrá las entrevistas» sin plazo → accion cerrar con dias 0.\n"
         "- «abrí las entrevistas» → accion abrir.\n"
         "- «¿cómo están las entrevistas?» → accion consultar.\n"
-        "- Si el mensaje no habla de entrevistas o no se entiende → accion "
-        "ninguna y pedí una aclaración corta en reply.\n"
-        "- No inventes fechas ni duraciones: si no están claras, usá 0.\n"
-        f"- Fecha y hora actual (UTC): {ahora.isoformat()}.\n"
+        "- Si no habla de entrevistas o no se entiende → accion ninguna y "
+        "pedí una aclaración corta en reply.\n"
+        "- No inventes fechas ni duraciones que el mensaje no diga.\n"
+        f"- Fecha y hora actual (UTC): {ahora.isoformat()}. "
+        "La gente del servidor usa horario de Argentina (UTC-3).\n"
         "Respondé en español rioplatense, breve."
     )
 
@@ -139,24 +166,28 @@ async def interpretar(
     ahora = ahora or _ahora()
     if not provider.disponible(config):
         return {"ok": False, "orden": None, "error": "PROVEEDOR_NO_DISPONIBLE"}
-    try:
-        respuesta = await provider.chat(
-            construir_payload(texto, estado, ahora),
-            config,
-            _system_prompt(ahora),
+    payload = construir_payload(texto, estado, ahora)
+    prompt = _system_prompt(ahora)
+    ultimo_error = None
+    # El modelo chico a veces devuelve JSON incompleto: un reintento extra.
+    for intento in range(2):
+        try:
+            respuesta = await provider.chat_json(
+                payload, config, prompt, max_tokens=500, dificultad="media",
+            )
+        except Exception as e:
+            logger.warning("Error interpretando orden de entrevistas: %s", e)
+            return {"ok": False, "orden": None, "error": str(e)}
+        if respuesta.get("ok"):
+            orden = validar_orden(respuesta.get("data"), ahora)
+            logger.info(
+                "Orden de entrevistas interpretada: accion=%s hasta=%s",
+                orden["accion"], orden["hasta"],
+            )
+            return {"ok": True, "orden": orden, "error": None}
+        ultimo_error = respuesta.get("error") or "IA_NO_DISPONIBLE"
+        logger.warning(
+            "Interpretación de orden falló (intento %s/2): %s",
+            intento + 1, ultimo_error,
         )
-    except Exception as e:
-        logger.warning("Error interpretando orden de entrevistas: %s", e)
-        return {"ok": False, "orden": None, "error": str(e)}
-    if not respuesta.get("ok"):
-        return {
-            "ok": False,
-            "orden": None,
-            "error": respuesta.get("error") or "IA_NO_DISPONIBLE",
-        }
-    orden = validar_orden(respuesta.get("data"), ahora)
-    logger.info(
-        "Orden de entrevistas interpretada: accion=%s hasta=%s",
-        orden["accion"], orden["hasta"],
-    )
-    return {"ok": True, "orden": orden, "error": None}
+    return {"ok": False, "orden": None, "error": ultimo_error}
