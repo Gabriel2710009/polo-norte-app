@@ -136,6 +136,89 @@ class TestInterpretar(unittest.TestCase):
         self.assertEqual(res["orden"]["accion"], "abrir")
         self.assertEqual(chat.await_count, 2)
 
+    def test_red_determinista_corrige_ia_que_no_entiende(self):
+        respuesta = {
+            "ok": True,
+            "data": {"accion": "ninguna", "reply": "no sé"},
+        }
+        with patch.object(control_ia.provider, "disponible", return_value=True), \
+             patch.object(control_ia.provider, "chat_json",
+                          AsyncMock(return_value=respuesta)):
+            res = asyncio.run(control_ia.interpretar(
+                "Las postulaciones están cerradas hasta mañana.", {}, CONFIG, AHORA
+            ))
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["orden"]["accion"], "cerrar")
+        self.assertEqual(
+            res["orden"]["hasta"],
+            datetime(2026, 12, 14, 2, 59, 59, tzinfo=timezone.utc),
+        )
+
+    def test_sin_ia_igual_entiende_frase_clara(self):
+        fallo = {"ok": False, "data": None, "error": "RESPUESTA_SIN_JSON"}
+        with patch.object(control_ia.provider, "disponible", return_value=True), \
+             patch.object(control_ia.provider, "chat_json",
+                          AsyncMock(return_value=fallo)):
+            res = asyncio.run(control_ia.interpretar(
+                "abrí las entrevistas", {}, CONFIG, AHORA
+            ))
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["orden"]["accion"], "abrir")
+
+
+class TestInterpretarLocal(unittest.TestCase):
+
+    def test_afirmacion_de_cierre(self):
+        orden = control_ia.interpretar_local(
+            "Las postulaciones están cerradas hasta mañana.", AHORA
+        )
+        self.assertEqual(orden["accion"], "cerrar")
+        self.assertEqual(
+            orden["hasta"],
+            datetime(2026, 12, 14, 2, 59, 59, tzinfo=timezone.utc),
+        )
+
+    def test_orden_de_cierre(self):
+        orden = control_ia.interpretar_local(
+            "Cerrar las entrevistas hasta mañana.", AHORA
+        )
+        self.assertEqual(orden["accion"], "cerrar")
+        self.assertIsNotNone(orden["hasta"])
+
+    def test_orden_de_apertura(self):
+        self.assertEqual(
+            control_ia.interpretar_local("abrí las entrevistas", AHORA)["accion"],
+            "abrir",
+        )
+
+    def test_consulta(self):
+        self.assertEqual(
+            control_ia.interpretar_local("¿cómo están las entrevistas?", AHORA)["accion"],
+            "consultar",
+        )
+
+    def test_pregunta_por_estado_no_abre(self):
+        self.assertEqual(
+            control_ia.interpretar_local("¿están abiertas las entrevistas?", AHORA)["accion"],
+            "consultar",
+        )
+
+    def test_cierre_por_dias(self):
+        orden = control_ia.interpretar_local("cerrá las entrevistas 7 días", AHORA)
+        self.assertEqual(orden["hasta"], AHORA + timedelta(days=7))
+
+    def test_cierre_una_semana(self):
+        orden = control_ia.interpretar_local("cerrá las postulaciones una semana", AHORA)
+        self.assertEqual(orden["hasta"], AHORA + timedelta(days=7))
+
+    def test_negacion_no_actua(self):
+        self.assertIsNone(
+            control_ia.interpretar_local("no cierres las entrevistas", AHORA)
+        )
+
+    def test_sin_tema_no_actua(self):
+        self.assertIsNone(control_ia.interpretar_local("cerrá el ticket", AHORA))
+
 
 if __name__ == "__main__":
     unittest.main()
