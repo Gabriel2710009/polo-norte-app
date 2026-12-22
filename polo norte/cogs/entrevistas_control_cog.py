@@ -10,13 +10,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from datetime import datetime, timezone
 
 from services import entrevistas_control as control
 from services import entrevistas_control_ia as control_ia
+from services import log_actions
 from utils import config_manager
 
 logger = logging.getLogger("EntrevistasControlCog")
+
+_TEMA_RE = re.compile(r"entrevista|postulaci", re.IGNORECASE)
 
 _FALLBACK_NO_ENTENDI = (
     "Uh, no te entendí 😅 ¿Me lo repetís? Por ejemplo: "
@@ -85,6 +89,24 @@ def _cambio_relevante(antes, despues) -> bool:
     return (a["abiertas"], a.get("hasta")) != (d["abiertas"], d.get("hasta"))
 
 
+async def _registrar_log(accion: str, estado: dict, autor_id: str | None = None):
+    """Deja constancia en el log del servidor y en el canal de logs de Discord."""
+    efectivo = control.estado_efectivo(estado)
+    quien = f"<@{autor_id}> (`{autor_id}`)" if autor_id else "Automático"
+    detalle = (
+        f"**Por:** {quien}\n"
+        f"**Acción:** {accion}\n"
+        f"**Estado:** {'abiertas' if efectivo['abiertas'] else 'cerradas'}"
+    )
+    hasta = efectivo.get("hasta")
+    if hasta is not None:
+        detalle += f"\n**Reapertura:** <t:{int(hasta.timestamp())}:f>"
+    try:
+        await log_actions.log_info_discord("🎤 Control de entrevistas", detalle)
+    except Exception as e:
+        logger.warning("No se pudo registrar el cambio de entrevistas: %s", e)
+
+
 async def manejar_orden(message, bot, config: dict | None = None) -> bool:
     """Procesa el mensaje si corresponde. Devuelve True si lo atendió."""
     if getattr(message, "guild", None) is None:
@@ -92,8 +114,18 @@ async def manejar_orden(message, bot, config: dict | None = None) -> bool:
     autor = getattr(message, "author", None)
     if autor is None or getattr(autor, "bot", False):
         return False
-    if not menciona_al_bot(message, getattr(bot, "user", None)):
+    mencionado = menciona_al_bot(message, getattr(bot, "user", None))
+    en_anuncios = (
+        getattr(getattr(message, "channel", None), "id", None)
+        == control.CANAL_ANUNCIOS_ENTREVISTAS_ID
+    )
+    if not mencionado and not en_anuncios:
         return False
+    if en_anuncios and not mencionado:
+        # En el canal de anuncios alcanza con que un admin hable del tema:
+        # no hace falta que se acuerde de mencionar al bot.
+        if not _TEMA_RE.search(getattr(message, "content", "") or ""):
+            return False
     if not es_administrador(autor):
         logger.info(
             "Orden de entrevistas ignorada (sin Administrador): autor=%s",
@@ -113,7 +145,9 @@ async def manejar_orden(message, bot, config: dict | None = None) -> bool:
             config = {}
 
     estado = control.cargar_estado()
-    resultado = await control_ia.interpretar(texto, estado, config)
+    resultado = await control_ia.interpretar(
+        texto, estado, config, contexto_anuncios=en_anuncios
+    )
     if not resultado.get("ok"):
         await _responder(message, _FALLBACK_NO_ENTENDI)
         return True
@@ -147,6 +181,10 @@ async def manejar_orden(message, bot, config: dict | None = None) -> bool:
         return True
 
     await _responder(message, respuesta)
+    if nuevo is not None:
+        await _registrar_log(
+            accion, nuevo, str(getattr(autor, "id", ""))
+        )
     if nuevo is not None and _cambio_relevante(estado, nuevo):
         anuncio = (
             control.mensaje_cierre(nuevo)
@@ -171,8 +209,9 @@ async def _revisar_reapertura(bot) -> bool:
     estado = control.cargar_estado()
     if not control.necesita_reapertura(estado):
         return False
-    control.abrir_entrevistas(actualizado_por="reapertura_automatica")
+    nuevo = control.abrir_entrevistas(actualizado_por="reapertura_automatica")
     await _anunciar(bot, control.mensaje_reapertura())
+    await _registrar_log("reapertura_automatica", nuevo)
     logger.info("Entrevistas reabiertas automáticamente al vencer el plazo")
     return True
 

@@ -236,3 +236,29 @@ class TestLoopPeriodico(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2, failfast=False)
+
+
+class TestExceptionHandler(unittest.TestCase):
+    def setUp(self):
+        _reset()
+
+    def test_interaccion_vencida_se_ignora(self):
+        import discord
+        respuesta = Mock(status=404, reason="Not Found")
+        error = discord.NotFound(
+            respuesta, {"code": 10062, "message": "Unknown interaction"},
+        )
+        contexto = {
+            "exception": error,
+            "message": "Task exception was never retrieved",
+        }
+        with patch.object(status_reporter, "report_error") as reportar:
+            status_reporter._async_exception_handler(None, contexto)
+        reportar.assert_not_called()
+        self.assertEqual(status_reporter._error_count, 0)
+
+    def test_error_real_si_se_reporta(self):
+        contexto = {"exception": Exception("boom"), "message": "boom"}
+        with patch.object(status_reporter, "_programar_aviso_critico"):
+            status_reporter._async_exception_handler(None, contexto)
+        self.assertEqual(status_reporter._error_count, 1)

@@ -49,6 +49,8 @@ class Base(unittest.TestCase):
         interaction.user = _member(uid, admin=admin, roles=roles)
         interaction.client = Mock()
         interaction.response.send_message = AsyncMock()
+        interaction.response.defer = AsyncMock()
+        interaction.followup.send = AsyncMock()
         interaction.original_response = AsyncMock(return_value=Mock(id=42))
         return interaction
 
@@ -162,4 +164,4 @@ class Base(unittest.TestCase):
              patch.object(cog, "RecuperarSesionView") as view:
             self._run(cog.preguntas.callback(interaction, usuario))
         view.assert_called_once_with(viva, usuario)
-        interaction.response.send_message.assert_awaited()
+        interaction.followup.send.assert_awaited()

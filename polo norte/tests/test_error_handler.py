@@ -86,6 +86,25 @@ class TestTreeOnError(unittest.TestCase):
         reportar.assert_awaited_once()
         interaction.response.send_message.assert_awaited_once()
 
+    def test_interaccion_vencida_no_se_reporta_ni_responde(self):
+        interaction = self._interaction()
+        interaction.command = Mock()
+        interaction.command.name = "preguntas"
+        respuesta = Mock(status=404, reason="Not Found")
+        original = discord.NotFound(
+            respuesta, {"code": 10062, "message": "Unknown interaction"},
+        )
+        error = discord.app_commands.errors.CommandInvokeError(Mock(), original)
+
+        with patch.object(error_handler, "logger") as logger, \
+             patch.object(error_handler, "reportar_error") as reportar:
+            _await(error_handler.tree_on_error(interaction, error))
+
+        reportar.assert_not_called()
+        interaction.response.send_message.assert_not_awaited()
+        interaction.followup.send.assert_not_awaited()
+        logger.warning.assert_called()
+
 
 class TestOnCommandErrorCog(unittest.TestCase):
 

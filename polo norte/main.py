@@ -14,6 +14,8 @@ from utils.parser import parse_embed
 from cogs import fichaje
 from services import log_actions
 from services import aprobar
+from services import control_stash
+from services import steam_resolver
 from services import status_reporter
 from cogs import config_aprobar_cog
 from cogs import bienvenida_cog
@@ -54,8 +56,32 @@ BLACKLIST_STAFF_ALERT_ROLE_ID = int(os.getenv("BLACKLIST_STAFF_ALERT_ROLE_ID", 0
 ITEMS_ACTIVO = False
 FICHAJE_ACTIVO = False
 TASER_DM_ACTIVO = False
+STASH_PREGUNTA_ACTIVO = False
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(levelname)s: %(message)s")
+class _FiltroNivelMaximo(logging.Filter):
+    """Deja pasar solo registros por debajo de un nivel."""
+
+    def __init__(self, nivel_maximo: int):
+        super().__init__()
+        self.nivel_maximo = nivel_maximo
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.levelno < self.nivel_maximo
+
+
+# Railway marca como error todo lo que llega por stderr. INFO y WARNING van a
+# stdout; solo ERROR/CRITICAL a stderr, para que el nivel real se vea en consola.
+_handler_stdout = logging.StreamHandler(sys.stdout)
+_handler_stdout.setLevel(logging.INFO)
+_handler_stdout.addFilter(_FiltroNivelMaximo(logging.ERROR))
+_handler_stderr = logging.StreamHandler(sys.stderr)
+_handler_stderr.setLevel(logging.ERROR)
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
+    handlers=[_handler_stdout, _handler_stderr],
+)
 logger = logging.getLogger("Main")
 
 intents = discord.Intents.default()
@@ -67,7 +93,7 @@ bot = commands.Bot(command_prefix="/", intents=intents)
 
 @bot.event
 async def on_ready():
-    global ITEMS_ACTIVO, FICHAJE_ACTIVO, TASER_DM_ACTIVO
+    global ITEMS_ACTIVO, FICHAJE_ACTIVO, TASER_DM_ACTIVO, STASH_PREGUNTA_ACTIVO
     if not all([TOKEN, DATABASE_URL, LOGS_CHANNEL_ID, ALERT_CHANNEL_ID]):
         logger.error("Faltan variables de entorno.")
         return
@@ -121,11 +147,20 @@ async def on_ready():
         ITEMS_ACTIVO = db.get_toggle("items")
         FICHAJE_ACTIVO = db.get_toggle("fichaje")
         TASER_DM_ACTIVO = db.get_toggle("taser_dm")
+        STASH_PREGUNTA_ACTIVO = db.get_toggle("stash_pregunta")
         fichaje.set_taser_dm_enabled(TASER_DM_ACTIVO)
-        logger.info("Toggles cargados: items=%s fichaje=%s taser_dm=%s", ITEMS_ACTIVO, FICHAJE_ACTIVO, TASER_DM_ACTIVO)
+        control_stash.set_enabled(STASH_PREGUNTA_ACTIVO)
+        logger.info("Toggles cargados: items=%s fichaje=%s taser_dm=%s stash_pregunta=%s", ITEMS_ACTIVO, FICHAJE_ACTIVO, TASER_DM_ACTIVO, STASH_PREGUNTA_ACTIVO)
     except Exception as e:
         logger.warning("Error cargando toggles, usando defaults: %s", e)
         await log_actions.log_warning("\u26a0\ufe0f Toggles defaults", f"No se pudieron cargar desde DB:\n`{e}`")
+
+    try:
+        if db.contar_steam_usuarios() == 0:
+            asyncio.create_task(steam_resolver.poblar_desde_pins(bot))
+            logger.info("Steam sync inicial programado (tabla vacía)")
+    except Exception as e:
+        logger.warning("No se pudo programar steam sync inicial: %s", e)
 
     try:
         pendientes = db.get_pending_alerts()
@@ -168,6 +203,7 @@ async def on_ready():
 async def on_message(message: discord.Message):
     if message.author.id == bot.user.id:
         return
+    await control_stash.procesar_mensaje_canal_privado(bot, message)
     if not message.embeds:
         return
 
@@ -178,6 +214,17 @@ async def on_message(message: discord.Message):
 
         if message.channel.id == LOGS_CHANNEL_ID:
             parsed = parse_embed(text)
+            if parsed:
+                if parsed.get("discord_id"):
+                    steam_resolver.aprender_desde_stash(parsed)
+                else:
+                    resuelto = steam_resolver.resolver_discord_id(
+                        parsed.get("player") or "",
+                        parsed.get("player_tag") or "",
+                        parsed.get("identifier") or "",
+                    )
+                    if resuelto:
+                        parsed["discord_id"] = resuelto
 
             if FICHAJE_ACTIVO and parsed:
                 if parsed.get("action") == "RETRIEVE":
@@ -218,6 +265,11 @@ async def on_message(message: discord.Message):
                         constancia.add_field(name="\U0001f4cb Detalle", value=desc, inline=False)
                         await channel.send(embed=constancia)
 
+            if STASH_PREGUNTA_ACTIVO and parsed and parsed.get("action") == "STASH":
+                asyncio.create_task(
+                    control_stash.registrar_stash(bot, parsed, message.jump_url)
+                )
+
             if ITEMS_ACTIVO:
                 result = validate(text)
                 if "ALERT: true" in result:
@@ -236,7 +288,7 @@ async def on_message(message: discord.Message):
                     )
                     alert.add_field(name="\U0001f464 Jugador", value=parsed.get("player", "N/A"), inline=True)
                     alert.add_field(name="\U0001f3ae Steam", value=parsed.get("identifier", "N/A"), inline=True)
-                    alert.add_field(name="\U0001f4ac Discord", value=f"<@{parsed.get('discord_id')}>", inline=True)
+                    alert.add_field(name="\U0001f4ac Discord", value=(f"<@{parsed.get('discord_id')}>" if parsed.get('discord_id') else f"Sin resolver: {parsed.get('player_raw') or parsed.get('player') or 'N/A'}"), inline=True)
                     alert.add_field(name="\U0001f4e6 Items", value="\n".join(lines) or "N/A", inline=False)
                     alert.add_field(name="\U0001f522 Stash ID", value=parsed.get("stash_id", "N/A"), inline=True)
                     alert.add_field(name="\U0001f4cd Coords", value=parsed.get("coords", "N/A"), inline=True)
@@ -363,11 +415,54 @@ async def taser_dm_toggle(interaction: discord.Interaction, estado: str = None):
         await interaction.response.send_message("\u274c Us\u00e1 `/taser-dm on` o `/taser-dm off`", ephemeral=True)
 
 
+@bot.tree.command(name="stash-pregunta", description="Activa o desactiva la pregunta en el canal privado por ítem ilegal en stash")
+@app_commands.describe(estado="on para activar, off para desactivar")
+async def stash_pregunta_toggle(interaction: discord.Interaction, estado: str = None):
+    global STASH_PREGUNTA_ACTIVO
+
+    if estado is None:
+        estado_actual = "🟢 ACTIVA" if STASH_PREGUNTA_ACTIVO else "🔴 INACTIVA"
+        await interaction.response.send_message(
+            f"📋 Pregunta por ítem ilegal en stash: {estado_actual}\nUsá `/stash-pregunta on` o `/stash-pregunta off` para cambiar.",
+            ephemeral=True,
+        )
+        return
+
+    if estado.lower() in ("on", "1", "true", "si"):
+        STASH_PREGUNTA_ACTIVO = True
+        control_stash.set_enabled(True)
+        db.set_toggle("stash_pregunta", True)
+        logger.info("Pregunta por stash activada por %s", interaction.user)
+        log_actions.log_info("🟢 Stash-pregunta ACTIVADA", f"Por {interaction.user.mention} (`{interaction.user.id}`)")
+        await interaction.response.send_message("🟢 **Pregunta por ítem ilegal en stash ACTIVADA**\nSe preguntará en el canal privado del trabajador.", ephemeral=True)
+    elif estado.lower() in ("off", "0", "false", "no"):
+        STASH_PREGUNTA_ACTIVO = False
+        control_stash.set_enabled(False)
+        db.set_toggle("stash_pregunta", False)
+        logger.info("Pregunta por stash desactivada por %s", interaction.user)
+        log_actions.log_info("🔴 Stash-pregunta DESACTIVADA", f"Por {interaction.user.mention} (`{interaction.user.id}`)")
+        await interaction.response.send_message("🔴 **Pregunta por ítem ilegal en stash DESACTIVADA**", ephemeral=True)
+    else:
+        await interaction.response.send_message("❌ Usá `/stash-pregunta on` o `/stash-pregunta off`", ephemeral=True)
+
+
+@bot.tree.command(name="steam-sync", description="Lee la Steam URL fijada en los canales privados y la guarda en la base de datos")
+@app_commands.default_permissions(administrator=True)
+async def steam_sync(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+    total = await steam_resolver.poblar_desde_pins(bot)
+    await interaction.edit_original_response(
+        content=f"✅ Steam sync completo: {total} usuarios guardados."
+    )
+    log_actions.log_info("🔄 Steam sync", f"Por {interaction.user.mention} (`{interaction.user.id}`) · {total} usuarios")
+
+
 @bot.tree.command(name="estado", description="Muestra el estado actual de items, fichaje y DM de t\u00e1ser")
 async def estado(interaction: discord.Interaction):
     items_icon = "\U0001f7e2" if ITEMS_ACTIVO else "\U0001f534"
     fichaje_icon = "\U0001f7e2" if FICHAJE_ACTIVO else "\U0001f534"
     taser_icon = "\U0001f7e2" if TASER_DM_ACTIVO else "\U0001f534"
+    stash_icon = "🟢" if STASH_PREGUNTA_ACTIVO else "🔴"
     embed = discord.Embed(
         title="\U0001f4ca Estado del Bot",
         color=discord.Color.blue(),
@@ -376,6 +471,7 @@ async def estado(interaction: discord.Interaction):
     embed.add_field(name=f"{items_icon} Items ilegales", value="ACTIVO" if ITEMS_ACTIVO else "INACTIVO", inline=True)
     embed.add_field(name=f"{fichaje_icon} Fichaje + t\u00e1ser", value="ACTIVO" if FICHAJE_ACTIVO else "INACTIVO", inline=True)
     embed.add_field(name=f"{taser_icon} DM t\u00e1ser", value="ACTIVO" if TASER_DM_ACTIVO else "INACTIVO", inline=True)
+    embed.add_field(name=f"{stash_icon} Pregunta stash", value="ACTIVA" if STASH_PREGUNTA_ACTIVO else "INACTIVA", inline=True)
     await interaction.response.send_message(embed=embed, ephemeral=True)
 
 

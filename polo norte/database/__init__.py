@@ -1,3 +1,4 @@
+import json
 import os
 import time
 import logging
@@ -98,6 +99,46 @@ def init():
     except Exception:
         conn.rollback()
 
+    try:
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS stash_reportes (
+                id SERIAL PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                channel_id TEXT DEFAULT '',
+                stash_id TEXT DEFAULT '',
+                log_url TEXT DEFAULT '',
+                items TEXT DEFAULT '',
+                estado TEXT NOT NULL DEFAULT 'pendiente',
+                pregunta_message_id TEXT DEFAULT '',
+                respuesta TEXT DEFAULT '',
+                creado_at TIMESTAMP NOT NULL DEFAULT NOW(),
+                actualizado_at TIMESTAMP
+            )
+        """)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+
+    try:
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS steam_usuarios (
+                id SERIAL PRIMARY KEY,
+                discord_id TEXT NOT NULL UNIQUE,
+                steam_url TEXT DEFAULT '',
+                steam_vanity TEXT DEFAULT '',
+                steam_id64 TEXT DEFAULT '',
+                steam_name TEXT DEFAULT '',
+                player_name TEXT DEFAULT '',
+                player_tag TEXT DEFAULT '',
+                steam_identifier TEXT DEFAULT '',
+                creado_at TIMESTAMP NOT NULL DEFAULT NOW(),
+                actualizado_at TIMESTAMP
+            )
+        """)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+
     cur.close()
     close_conn(conn)
     logger.info("Tabla fichaje_registros lista.")
@@ -130,6 +171,9 @@ def init_toggles():
     )
     cur.execute(
         "INSERT INTO toggle_estados (nombre, activo) VALUES ('taser_dm', TRUE) ON CONFLICT (nombre) DO NOTHING"
+    )
+    cur.execute(
+        "INSERT INTO toggle_estados (nombre, activo) VALUES ('stash_pregunta', FALSE) ON CONFLICT (nombre) DO NOTHING"
     )
     conn.commit()
     cur.close()
@@ -329,3 +373,156 @@ def get_records_para_recordatorio():
     close_conn(conn)
     logger.debug("Records para recordatorio: %s", len(rows))
     return rows
+
+
+# --- stash_reportes: pregunta por ítem ilegal dejado en stash ---
+
+def crear_stash_reporte(user_id, channel_id=None, stash_id="", log_url="",
+                        items=None, estado="pendiente", pregunta_message_id=""):
+    conn = _try_conn()
+    cur = conn.cursor()
+    cur.execute(
+        """INSERT INTO stash_reportes
+               (user_id, channel_id, stash_id, log_url, items, estado, pregunta_message_id)
+           VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+        (
+            str(user_id or ""),
+            str(channel_id or ""),
+            str(stash_id or ""),
+            str(log_url or ""),
+            json.dumps(items or [], ensure_ascii=False),
+            str(estado or "pendiente"),
+            str(pregunta_message_id or ""),
+        ),
+    )
+    row = cur.fetchone()
+    conn.commit()
+    cur.close()
+    close_conn(conn)
+    reporte_id = row[0] if row else None
+    logger.debug("stash_reporte creado: user=%s id=%s estado=%s", user_id, reporte_id, estado)
+    return reporte_id
+
+
+def _stash_reporte_dict(row):
+    if not row:
+        return None
+    claves = ("id", "user_id", "channel_id", "stash_id", "log_url", "items",
+              "estado", "pregunta_message_id", "respuesta")
+    return dict(zip(claves, row))
+
+
+def get_stash_reporte_pendiente(user_id):
+    conn = _try_conn()
+    cur = conn.cursor()
+    cur.execute(
+        """SELECT id, user_id, channel_id, stash_id, log_url, items,
+                  estado, pregunta_message_id, respuesta
+             FROM stash_reportes
+            WHERE user_id = %s AND estado = 'pendiente'
+            ORDER BY id DESC LIMIT 1""",
+        (str(user_id or ""),),
+    )
+    row = cur.fetchone()
+    cur.close()
+    close_conn(conn)
+    return _stash_reporte_dict(row)
+
+
+def get_stash_reporte_pendiente_por_canal(channel_id):
+    conn = _try_conn()
+    cur = conn.cursor()
+    cur.execute(
+        """SELECT id, user_id, channel_id, stash_id, log_url, items,
+                  estado, pregunta_message_id, respuesta
+             FROM stash_reportes
+            WHERE channel_id = %s AND estado = 'pendiente'
+            ORDER BY id DESC LIMIT 1""",
+        (str(channel_id or ""),),
+    )
+    row = cur.fetchone()
+    cur.close()
+    close_conn(conn)
+    return _stash_reporte_dict(row)
+
+
+def marcar_stash_reporte_respondido(reporte_id, respuesta):
+    conn = _try_conn()
+    cur = conn.cursor()
+    cur.execute(
+        """UPDATE stash_reportes
+              SET estado = 'respondido', respuesta = %s, actualizado_at = NOW()
+            WHERE id = %s AND estado = 'pendiente'""",
+        (str(respuesta or ""), reporte_id),
+    )
+    conn.commit()
+    ok = bool(cur.rowcount)
+    cur.close()
+    close_conn(conn)
+    return ok
+
+
+# --- steam_usuarios: resolución Steam -> Discord ---
+
+def contar_steam_usuarios() -> int:
+    conn = _try_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT COUNT(*) FROM steam_usuarios")
+    row = cur.fetchone()
+    cur.close()
+    close_conn(conn)
+    return int(row[0]) if row else 0
+
+
+def upsert_steam_usuario(discord_id, steam_url="", steam_vanity="", steam_id64="",
+                         steam_name="", player_name="", player_tag="",
+                         steam_identifier=""):
+    conn = _try_conn()
+    cur = conn.cursor()
+    cur.execute(
+        """INSERT INTO steam_usuarios
+               (discord_id, steam_url, steam_vanity, steam_id64, steam_name,
+                player_name, player_tag, steam_identifier)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+           ON CONFLICT (discord_id) DO UPDATE SET
+               steam_url = CASE WHEN EXCLUDED.steam_url <> '' THEN EXCLUDED.steam_url ELSE steam_usuarios.steam_url END,
+               steam_vanity = CASE WHEN EXCLUDED.steam_vanity <> '' THEN EXCLUDED.steam_vanity ELSE steam_usuarios.steam_vanity END,
+               steam_id64 = CASE WHEN EXCLUDED.steam_id64 <> '' THEN EXCLUDED.steam_id64 ELSE steam_usuarios.steam_id64 END,
+               steam_name = CASE WHEN EXCLUDED.steam_name <> '' THEN EXCLUDED.steam_name ELSE steam_usuarios.steam_name END,
+               player_name = CASE WHEN EXCLUDED.player_name <> '' THEN EXCLUDED.player_name ELSE steam_usuarios.player_name END,
+               player_tag = CASE WHEN EXCLUDED.player_tag <> '' THEN EXCLUDED.player_tag ELSE steam_usuarios.player_tag END,
+               steam_identifier = CASE WHEN EXCLUDED.steam_identifier <> '' THEN EXCLUDED.steam_identifier ELSE steam_usuarios.steam_identifier END,
+               actualizado_at = NOW()
+           RETURNING id""",
+        (
+            str(discord_id or ""),
+            str(steam_url or ""),
+            str(steam_vanity or ""),
+            str(steam_id64 or ""),
+            str(steam_name or ""),
+            str(player_name or ""),
+            str(player_tag or ""),
+            str(steam_identifier or ""),
+        ),
+    )
+    row = cur.fetchone()
+    conn.commit()
+    cur.close()
+    close_conn(conn)
+    return row[0] if row else None
+
+
+def listar_steam_usuarios():
+    conn = _try_conn()
+    cur = conn.cursor()
+    cur.execute(
+        """SELECT discord_id, steam_url, steam_vanity, steam_id64, steam_name,
+                  player_name, player_tag, steam_identifier
+             FROM steam_usuarios"""
+    )
+    rows = cur.fetchall()
+    cur.close()
+    close_conn(conn)
+    claves = ("discord_id", "steam_url", "steam_vanity", "steam_id64",
+              "steam_name", "player_name", "player_tag", "steam_identifier")
+    return [dict(zip(claves, row)) for row in rows]

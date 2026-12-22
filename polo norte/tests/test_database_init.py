@@ -107,14 +107,14 @@ class TestDatabaseInitToggles(unittest.TestCase):
 
         inserts = [call for call in cur.execute.call_args_list
                    if "INSERT INTO toggle_estados" in call.args[0]]
-        self.assertEqual(len(inserts), 3)
+        self.assertEqual(len(inserts), 4)
         nombres = set()
         for call in inserts:
             sql = call.args[0]
-            for nombre in ("items", "fichaje", "taser_dm"):
+            for nombre in ("items", "fichaje", "taser_dm", "stash_pregunta"):
                 if f"VALUES ('{nombre}'" in sql:
                     nombres.add(nombre)
-        self.assertEqual(nombres, {"items", "fichaje", "taser_dm"})
+        self.assertEqual(nombres, {"items", "fichaje", "taser_dm", "stash_pregunta"})
 
 
 if __name__ == "__main__":

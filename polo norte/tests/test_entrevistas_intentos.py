@@ -35,6 +35,8 @@ class Base(unittest.TestCase):
         self.interaction.user = Mock(spec=discord.Member)
         self.interaction.user.id = 999
         self.interaction.response.send_message = AsyncMock()
+        self.interaction.response.defer = AsyncMock()
+        self.interaction.followup.send = AsyncMock()
 
         self.usuario = Mock()
         self.usuario.id = 111
@@ -60,7 +62,7 @@ class Base(unittest.TestCase):
                           return_value={"GENERAL": 0, "ARMERIA": 0,
                                         "CASOS_PRACTICOS": 0}):
             self._run(cog.preguntas.callback(self.interaction, self.usuario))
-        return self.interaction.response.send_message.call_args
+        return self.interaction.followup.send.call_args
 
     def _texto(self, llamada):
         if not llamada:

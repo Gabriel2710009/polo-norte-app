@@ -113,6 +113,22 @@ class ErrorCog(commands.Cog):
 _setup_ejecutado = False
 
 
+def _es_interaccion_vencida(error: Exception) -> bool:
+    """10062 (unknown interaction) y 40060 (already acknowledged) no son bugs.
+
+    Ocurren cuando Discord ya no reconoce la interacción (vencida) o el bot
+    intenta responder dos veces; reintentar responder solo genera otro error.
+    """
+    actual = error
+    vistos = set()
+    while actual is not None and id(actual) not in vistos:
+        vistos.add(id(actual))
+        if isinstance(actual, discord.HTTPException) and actual.code in (10062, 40060):
+            return True
+        actual = getattr(actual, "original", None) or actual.__cause__
+    return False
+
+
 async def tree_on_error(interaction: discord.Interaction, error: Exception):
     # Comando inexistente: caso esperado, sin traceback ni ERROR.
     if isinstance(error, discord.app_commands.errors.CommandNotFound):
@@ -126,6 +142,14 @@ async def tree_on_error(interaction: discord.Interaction, error: Exception):
             except Exception:
                 pass
             await interaction.response.send_message(texto, ephemeral=True)
+        return
+
+    if _es_interaccion_vencida(error):
+        logger.warning(
+            "Interacción vencida o ya respondida en /%s, se ignora: %s",
+            interaction.command.name if interaction.command else "desconocido",
+            error,
+        )
         return
 
     await reportar_error(error, contexto=f"Slash /{interaction.command.name if interaction.command else 'desconocido'}", interaction=interaction)

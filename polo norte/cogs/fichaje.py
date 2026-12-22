@@ -7,7 +7,7 @@ from discord.ext import tasks
 
 import discord
 import database as db
-from services import log_actions
+from services import log_actions, steam_resolver
 from utils.parser import parse_embed
 
 TASER_ITEMS = {"weapon_stungun", "stungun", "taser", "weapon_taser"}
@@ -72,7 +72,12 @@ async def check_taser_retirado_al_inicio(bot, user_id: str, logs_channel_id: int
                 parsed = parse_embed(text)
                 if parsed.get("action") != "RETRIEVE":
                     continue
-                if str(parsed.get("discord_id")) != user_id:
+                discord_id = parsed.get("discord_id") or steam_resolver.resolver_discord_id(
+                    parsed.get("player") or "",
+                    parsed.get("player_tag") or "",
+                    parsed.get("identifier") or "",
+                )
+                if str(discord_id or "") != user_id:
                     continue
                 for item in parsed.get("items", []):
                     if _is_taser(item.get("name", "")):

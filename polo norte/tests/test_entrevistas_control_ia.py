@@ -219,6 +219,70 @@ class TestInterpretarLocal(unittest.TestCase):
     def test_sin_tema_no_actua(self):
         self.assertIsNone(control_ia.interpretar_local("cerrá el ticket", AHORA))
 
+    def test_mensaje_real_de_cierre(self):
+        orden = control_ia.interpretar_local(
+            "Postulaciones cerradas, no abran más tickets "
+            "<@&1306131425304514611>",
+            AHORA,
+        )
+        self.assertEqual(orden["accion"], "cerrar")
+        self.assertIsNone(orden["hasta"])
+
+    def test_no_abran_mantiene_cerrado(self):
+        orden = control_ia.interpretar_local(
+            "no abran las entrevistas todavía", AHORA
+        )
+        self.assertEqual(orden["accion"], "cerrar")
+
+    def test_red_local_prioriza_cierre_explicito_sobre_ia(self):
+        respuesta = {
+            "ok": True,
+            "data": {"accion": "abrir", "reply": "abro"},
+        }
+        with patch.object(control_ia.provider, "disponible", return_value=True), \
+             patch.object(control_ia.provider, "chat_json",
+                          AsyncMock(return_value=respuesta)):
+            res = asyncio.run(control_ia.interpretar(
+                "Postulaciones cerradas, no abran más tickets", {}, CONFIG, AHORA
+            ))
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["orden"]["accion"], "cerrar")
+
+    def test_singular_postulacion(self):
+        self.assertEqual(
+            control_ia.interpretar_local(
+                "postulación abierta para 3 personas", AHORA
+            )["accion"],
+            "abrir",
+        )
+
+    def test_tickets_en_contexto_de_anuncios(self):
+        orden = control_ia.interpretar_local(
+            "No abran más tickets, por favor.", AHORA, contexto_anuncios=True
+        )
+        self.assertEqual(orden["accion"], "cerrar")
+
+    def test_cupos_en_contexto_de_anuncios_abre(self):
+        for texto in (
+            "Cupo para 1 Trabajador",
+            "todavía tenemos cupos",
+            "2 vacantes disponibles",
+        ):
+            orden = control_ia.interpretar_local(
+                texto, AHORA, contexto_anuncios=True
+            )
+            self.assertEqual(orden["accion"], "abrir", texto)
+
+    def test_cupos_fuera_de_anuncios_no_actua(self):
+        self.assertIsNone(
+            control_ia.interpretar_local("2 vacantes disponibles", AHORA)
+        )
+
+    def test_condicional_no_cambia_estado(self):
+        self.assertIsNone(control_ia.interpretar_local(
+            "LAS POSTULACIONES SOLO SE ACEPTAN CUANDO ESTÁN ABIERTAS", AHORA
+        ))
+
     def test_apertura_programada_con_fecha_explicita(self):
         orden = control_ia.interpretar_local(
             "Las postulaciones abrirán el lunes 14 de diciembre", AHORA

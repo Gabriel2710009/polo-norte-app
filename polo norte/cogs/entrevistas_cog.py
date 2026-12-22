@@ -1913,16 +1913,19 @@ class ConfigPreguntasGroup(app_commands.Group):
 @app_commands.command(name="preguntas", description="Inicia una entrevista de preguntas a un postulante")
 @app_commands.describe(usuario="Usuario a entrevistar")
 async def preguntas(interaction: discord.Interaction, usuario: discord.Member):
+    # ACK inmediato: el resto responde por followup para no exponer la
+    # interacción a la ventana de 3 s / 15 min de Discord.
+    await interaction.response.defer(ephemeral=True)
     if not interaction.guild:
-        await interaction.response.send_message("\u274c Este comando solo puede usarse en un servidor.", ephemeral=True)
+        await interaction.followup.send("\u274c Este comando solo puede usarse en un servidor.", ephemeral=True)
         return
 
     if not isinstance(interaction.user, discord.Member):
-        await interaction.response.send_message("\u274c No se pudieron verificar tus permisos.", ephemeral=True)
+        await interaction.followup.send("\u274c No se pudieron verificar tus permisos.", ephemeral=True)
         return
 
     if not tiene_permiso_entrevista(interaction.user):
-        await interaction.response.send_message(
+        await interaction.followup.send(
             "\u274c No ten\u00e9s permisos para usar este comando.\n"
             f"Necesit\u00e1s el permiso **Administrador** o el rol <@&{ROL_AUTORIZADO_ID}>.",
             ephemeral=True,
@@ -1930,15 +1933,15 @@ async def preguntas(interaction: discord.Interaction, usuario: discord.Member):
         return
 
     if usuario.id == interaction.user.id:
-        await interaction.response.send_message("\u274c No puedes entrevistarte a ti mismo.", ephemeral=True)
+        await interaction.followup.send("\u274c No puedes entrevistarte a ti mismo.", ephemeral=True)
         return
 
     if usuario.bot:
-        await interaction.response.send_message("\u274c No puedes entrevistar a un bot.", ephemeral=True)
+        await interaction.followup.send("\u274c No puedes entrevistar a un bot.", ephemeral=True)
         return
 
     if usuario.id in active_interviews:
-        await interaction.response.send_message(
+        await interaction.followup.send(
             content=(
                 f"\u26a0\ufe0f {usuario.mention} tiene una entrevista activa.\n"
                 "Pod\u00e9s tomar el control o descartarla:"
@@ -1963,7 +1966,7 @@ async def preguntas(interaction: discord.Interaction, usuario: discord.Member):
                 "user=%s staff=%s estado=%s session=%s",
                 usuario.id, interaction.user.id, estado_db, sesion_recuperable.session_id,
             )
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 content=(
                     f"\u26a0\ufe0f Se encontr\u00f3 una entrevista en curso para {usuario.mention}.\n"
                     "Eleg\u00ed c\u00f3mo quer\u00e9s continuar:"
@@ -1981,11 +1984,11 @@ async def preguntas(interaction: discord.Interaction, usuario: discord.Member):
         intentos = entrevistas_db.obtener_intentos(str(usuario.id))
     except Exception as e:
         logger.warning("Error al obtener intentos: %s", e)
-        await interaction.response.send_message("\u274c Error al consultar la base de datos.", ephemeral=True)
+        await interaction.followup.send("\u274c Error al consultar la base de datos.", ephemeral=True)
         return
 
     if intentos >= entrevistas_db.MAX_INTENTOS:
-        await interaction.response.send_message(
+        await interaction.followup.send(
             f"\u274c **{usuario.mention}** ya alcanz\u00f3 el m\u00e1ximo de {entrevistas_db.MAX_INTENTOS} intentos.\n"
             "Contact\u00e1 con un administrador para restablecer los intentos.",
             ephemeral=True,
@@ -1997,7 +2000,7 @@ async def preguntas(interaction: discord.Interaction, usuario: discord.Member):
             ultimo = entrevistas_db.obtener_ultimo_intento(str(usuario.id))
         except Exception as e:
             logger.warning("Error al obtener \u00faltimo intento: %s", e)
-            await interaction.response.send_message("\u274c Error al consultar la base de datos.", ephemeral=True)
+            await interaction.followup.send("\u274c Error al consultar la base de datos.", ephemeral=True)
             return
 
         if ultimo:
@@ -2007,7 +2010,7 @@ async def preguntas(interaction: discord.Interaction, usuario: discord.Member):
                 restante = 86400 - int(diff.total_seconds())
                 horas = restante // 3600
                 minutos = (restante % 3600) // 60
-                await interaction.response.send_message(
+                await interaction.followup.send(
                     f"\u274c **{usuario.mention}** debe esperar antes de una nueva entrevista.\n"
                     f"Tiempo restante: {horas}h {minutos}m.\n"
                     f"\u00daltimo intento: <t:{int(ultimo.timestamp())}:f>",
@@ -2019,7 +2022,7 @@ async def preguntas(interaction: discord.Interaction, usuario: discord.Member):
         stock = entrevistas_db.contar_preguntas_por_categoria()
     except Exception as e:
         logger.warning("Error al contar preguntas: %s", e)
-        await interaction.response.send_message("\u274c Error al consultar la base de datos.", ephemeral=True)
+        await interaction.followup.send("\u274c Error al consultar la base de datos.", ephemeral=True)
         return
 
     categorias_faltantes = []
@@ -2038,7 +2041,7 @@ async def preguntas(interaction: discord.Interaction, usuario: discord.Member):
             color=discord.Color.red(),
         )
         embed.set_footer(text="Us\u00e1 /config_preguntas agregar para a\u00f1adir m\u00e1s preguntas.")
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await interaction.followup.send(embed=embed, ephemeral=True)
         return
 
     try:
@@ -2047,7 +2050,7 @@ async def preguntas(interaction: discord.Interaction, usuario: discord.Member):
         casos = entrevistas_db.seleccionar_preguntas_aleatorias("CASOS_PRACTICOS", 5)
     except Exception as e:
         logger.warning("Error al seleccionar preguntas: %s", e)
-        await interaction.response.send_message("\u274c Error al preparar las preguntas.", ephemeral=True)
+        await interaction.followup.send("\u274c Error al preparar las preguntas.", ephemeral=True)
         return
 
     preguntas_totales = generales + armeria + casos
@@ -2067,10 +2070,9 @@ async def preguntas(interaction: discord.Interaction, usuario: discord.Member):
     embed.add_field(name="Entrevistado", value=usuario.mention, inline=True)
 
     view = QuestionView(sesion)
-    await interaction.response.send_message(
+    await interaction.edit_original_response(
         embed=embed,
         view=view,
-        ephemeral=True,
     )
     try:
         message = await interaction.original_response()

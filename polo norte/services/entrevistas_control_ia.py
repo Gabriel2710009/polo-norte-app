@@ -135,7 +135,12 @@ _RE_APERTURA_FUTURA = re.compile(
     r"\b(abriran|abrira|abriremos|abren|reabren|reabriran|reabrira|vuelven|"
     r"vuelve|se abre|estaran abiertas|van a abrir)\b"
 )
-_RE_TEMA = re.compile(r"\b(entrevistas?|postulaciones?)\b")
+_RE_TEMA = re.compile(r"\b(entrevista|postulacion)")
+_RE_TICKETS = re.compile(r"\btickets?\b")
+_RE_CUPOS = re.compile(r"\b(cupos?|vacantes?)\b")
+_RE_CONDICIONAL = re.compile(
+    r"\bcuando\s+(?:estan|esten|se abran|abran|haya)\b"
+)
 _RE_CIERRE_IMPERATIVO = re.compile(
     r"\b(cerra|cierra|cerrar|cerremos|pausa|pausar|suspende|suspender)\b"
 )
@@ -146,6 +151,9 @@ _RE_CIERRE_ESTADO = re.compile(r"\b(cerrad[oa]s?|pausad[oa]s?|en pausa)\b")
 _RE_APERTURA_ESTADO = re.compile(r"\b(abiert[oa]s?)\b")
 _RE_CONSULTA = re.compile(r"\b(como estan|estado|siguen|estan|hay)\b")
 _RE_NEGACION = re.compile(r"\bno\s+(?:las\s+)?(?:cierres|cerrar|pauses|pausar)\b")
+_RE_NEGACION_APERTURA = re.compile(
+    r"\bno\s+(?:abran|abrir|habiliten|activen|reabran)\b"
+)
 _RE_DURACION = re.compile(
     r"(?:\ben\b|\bdentro de\b|\bpor\b|\bhasta\b)?\s*"
     r"(\d{1,3}|un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|"
@@ -297,14 +305,32 @@ def _hasta_del_texto(texto: str, ahora: datetime) -> datetime | None:
     return _fecha_del_texto(texto, ahora)
 
 
-def interpretar_local(texto: str, ahora: datetime | None = None) -> dict | None:
+def interpretar_local(
+    texto: str,
+    ahora: datetime | None = None,
+    contexto_anuncios: bool = False,
+) -> dict | None:
     """Interpreta frases claras sin IA. None si no está seguro."""
     ahora = ahora or _ahora()
     normalizado = _normalizar(texto)
-    if not normalizado or not _RE_TEMA.search(normalizado):
+    if not normalizado:
+        return None
+    tema = _RE_TEMA.search(normalizado)
+    if not tema and contexto_anuncios:
+        tema = _RE_TICKETS.search(normalizado) or _RE_CUPOS.search(normalizado)
+    if not tema:
+        return None
+    if _RE_CONDICIONAL.search(normalizado):
         return None
     if _RE_NEGACION.search(normalizado):
         return None
+    if _RE_NEGACION_APERTURA.search(normalizado):
+        return {
+            "accion": "cerrar",
+            "hasta": _hasta_del_texto(normalizado, ahora),
+            "motivo": "",
+            "reply": "",
+        }
 
     es_pregunta = "?" in texto or "¿" in texto
     cierra_orden = bool(_RE_CIERRE_IMPERATIVO.search(normalizado))
@@ -323,6 +349,9 @@ def interpretar_local(texto: str, ahora: datetime | None = None) -> dict | None:
             }
         accion = "abrir"
     elif abre_orden or (abre_estado and not es_pregunta):
+        accion = "abrir"
+    elif contexto_anuncios and _RE_CUPOS.search(normalizado):
+        # En el canal de anuncios "cupos/vacantes" significa que hay lugar.
         accion = "abrir"
     elif es_pregunta or _RE_CONSULTA.search(normalizado):
         accion = "consultar"
@@ -397,6 +426,7 @@ async def interpretar(
     estado: dict,
     config: dict,
     ahora: datetime | None = None,
+    contexto_anuncios: bool = False,
 ) -> dict:
     """Pide a la IA una orden estructurada. Devuelve {"ok", "orden", "error"}."""
     ahora = ahora or _ahora()
@@ -416,14 +446,16 @@ async def interpretar(
             return {"ok": False, "orden": None, "error": str(e)}
         if respuesta.get("ok"):
             orden = validar_orden(respuesta.get("data"), ahora)
-            if orden["accion"] in ("ninguna", "consultar"):
-                local = interpretar_local(texto, ahora)
-                if local is not None and local["accion"] in ("cerrar", "abrir"):
+            # Para frases claras manda la red determinista: el modelo no
+            # puede invertir un cierre explícito o un "no abran".
+            local = interpretar_local(texto, ahora, contexto_anuncios)
+            if local is not None and local["accion"] in ("cerrar", "abrir"):
+                if orden["accion"] != local["accion"]:
                     logger.info(
                         "Orden corregida por la red determinista: ia=%s local=%s",
                         orden["accion"], local["accion"],
                     )
-                    orden = local
+                orden = local
             logger.info(
                 "Orden de entrevistas interpretada: accion=%s hasta=%s",
                 orden["accion"], orden["hasta"],
@@ -434,7 +466,7 @@ async def interpretar(
             "Interpretación de orden falló (intento %s/2): %s",
             intento + 1, ultimo_error,
         )
-    local = interpretar_local(texto, ahora)
+    local = interpretar_local(texto, ahora, contexto_anuncios)
     if local is not None:
         logger.info("Orden interpretada sin IA: accion=%s", local["accion"])
         return {"ok": True, "orden": local, "error": None}

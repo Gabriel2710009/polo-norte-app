@@ -99,6 +99,35 @@ class TestManejarOrden(Base):
         self.assertFalse(self._run(cog.manejar_orden(msg, self.bot, config={})))
         msg.reply.assert_not_awaited()
 
+    def test_admin_en_canal_de_anuncios_sin_mencion(self):
+        msg = self._mensaje(contenido="cierren las postulaciones", mentions=[])
+        msg.channel.id = cog.control.CANAL_ANUNCIOS_ENTREVISTAS_ID
+        with self._con_ia({"accion": "cerrar"}), \
+             patch.object(cog.control, "cargar_estado", return_value={"abiertas": True}), \
+             patch.object(cog.control, "cerrar_entrevistas",
+                          return_value={"abiertas": False}), \
+             patch.object(cog.control, "confirmacion_cierre", return_value="ok"), \
+             patch.object(cog.log_actions, "log_info_discord", AsyncMock()):
+            atendido = self._run(cog.manejar_orden(msg, self.bot, config={}))
+        self.assertTrue(atendido)
+
+    def test_anuncios_sin_tema_ni_mencion_se_ignora(self):
+        msg = self._mensaje(contenido="hola equipo", mentions=[])
+        msg.channel.id = cog.control.CANAL_ANUNCIOS_ENTREVISTAS_ID
+        self.assertFalse(self._run(cog.manejar_orden(msg, self.bot, config={})))
+
+    def test_registra_el_cambio_en_logs(self):
+        msg = self._mensaje(contenido=f"<@{BOT_ID}> abrí las entrevistas")
+        log = AsyncMock()
+        with self._con_ia({"accion": "abrir"}), \
+             patch.object(cog.control, "cargar_estado", return_value={"abiertas": False}), \
+             patch.object(cog.control, "abrir_entrevistas",
+                          return_value={"abiertas": True}), \
+             patch.object(cog.control, "confirmacion_apertura", return_value="ok"), \
+             patch.object(cog.log_actions, "log_info_discord", log):
+            self._run(cog.manejar_orden(msg, self.bot, config={}))
+        log.assert_awaited_once()
+
     def test_admin_cierra_con_plazo(self):
         msg = self._mensaje()
         orden = {"accion": "cerrar", "hasta": "2026-12-19", "motivo": "", "reply": ""}

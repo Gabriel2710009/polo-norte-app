@@ -1,3 +1,5 @@
+import re
+
 ALLOWED_ITEMS = {
     "sandwich", "water", "chocolate", "roscon", "polvoron", "turron",
     "coquito", "supervodka", "ballbarry_cupcake", "cupcake",
@@ -80,3 +82,12 @@ def is_allowed(item_name: str) -> bool:
 
 def normalize(item_name: str) -> str:
     return item_name.strip().lower().replace(" ", "_").replace("-", "_")
+
+
+def normalizar_clave_steam(valor) -> str:
+    """Clave comparable de un nombre/vanity/URL de Steam (sin espacios ni símbolos)."""
+    texto = str(valor or "").strip().lower()
+    texto = re.sub(r"^https?://(www\.)?steamcommunity\.com/(id|profiles)/", "", texto)
+    texto = texto.split("/")[0].strip()
+    texto = re.sub(r"[^\w]+", "", texto, flags=re.UNICODE)
+    return texto.replace("_", "")

@@ -61,10 +61,18 @@ def setup(bot):
     )
 
 
+def _es_interaccion_vencida(error) -> bool:
+    """Interacciones vencidas o ya respondidas: ruido esperado, no crítico."""
+    return isinstance(error, discord.HTTPException) and error.code in (10062, 40060)
+
+
 def _async_exception_handler(loop, context):
     exc = context.get("exception")
     mensaje = context.get("message", "Error desconocido en task asyncio")
     if exc:
+        if _es_interaccion_vencida(exc):
+            logger.warning("Interacción vencida en task asyncio (se ignora): %s", exc)
+            return
         logger.error("Excepción asyncio no manejada: %s", mensaje, exc_info=exc)
         report_error(exc, contexto="Task/background", es_critico=True)
     else:

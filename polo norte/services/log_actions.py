@@ -32,6 +32,23 @@ def log_warning(title: str, description: str = ""):
     logger.warning("%s: %s", title, description)
 
 
+async def log_info_discord(title: str, description: str = "",
+                           color=discord.Color.blue()):
+    """Registra en el log del servidor y además publica un embed en Discord."""
+    logger.info("%s: %s", title, description)
+    channel = await _get_channel()
+    if not channel:
+        return
+    try:
+        embed = discord.Embed(
+            title=title, description=description, color=color,
+            timestamp=discord.utils.utcnow(),
+        )
+        await channel.send(embed=embed)
+    except Exception as e:
+        logger.warning("No se pudo enviar log a Discord: %s", e)
+
+
 async def log_error(title: str, description: str = ""):
     logger.error("%s: %s", title, description)
     channel = await _get_channel()
