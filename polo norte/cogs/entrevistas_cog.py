@@ -72,6 +72,10 @@ class InterviewSession:
     session_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     estado: str = ESTADO_ACTIVA
     last_updated: datetime | None = None
+    rechazo_forzado: bool = False
+    motivo_cierre: str = ""
+    decision_pendiente: bool = False
+    aviso_fallos: bool = False
 
 
 active_interviews: dict[int, InterviewSession] = {}
@@ -96,6 +100,10 @@ def _session_a_datos(session: InterviewSession) -> dict:
         "modal_open": session.modal_open,
         "modal_opened_at": session.modal_opened_at,
         "modal_tipo": session.modal_tipo,
+        "rechazo_forzado": session.rechazo_forzado,
+        "motivo_cierre": session.motivo_cierre,
+        "decision_pendiente": session.decision_pendiente,
+        "aviso_fallos": session.aviso_fallos,
     }
 
 
@@ -159,6 +167,10 @@ def _datos_a_session(
         modal_open=bool(datos.get("modal_open", False)),
         modal_opened_at=modal_opened_at,
         modal_tipo=datos.get("modal_tipo"),
+        rechazo_forzado=bool(datos.get("rechazo_forzado", False)),
+        motivo_cierre=str(datos.get("motivo_cierre") or ""),
+        decision_pendiente=bool(datos.get("decision_pendiente", False)),
+        aviso_fallos=bool(datos.get("aviso_fallos", False)),
     )
 
 
@@ -303,6 +315,48 @@ def calcular_resultado(session: InterviewSession) -> dict[str, Any]:
     }
 
 
+# A partir de esta cantidad de respuestas Mal se consulta al entrevistador si
+# quiere continuar o terminar la entrevista.
+LIMITE_FALLOS = 4
+MOTIVO_LIMITE_FALLOS = "límite de fallos"
+
+
+def _contar_respuestas(session: InterviewSession) -> dict[str, int]:
+    conteo = {"BIEN": 0, "REGULAR": 0, "MAL": 0}
+    for respuesta in session.answers:
+        if respuesta in conteo:
+            conteo[respuesta] += 1
+    return conteo
+
+
+def _marcador_texto(session: InterviewSession) -> str:
+    conteo = _contar_respuestas(session)
+    return (
+        f"{EMOJIS['BIEN']} {conteo['BIEN']} · "
+        f"{EMOJIS['REGULAR']} {conteo['REGULAR']} · "
+        f"{EMOJIS['MAL']} {conteo['MAL']}"
+    )
+
+
+def _debe_consultar_limite(session: InterviewSession) -> bool:
+    """True si hay que preguntar al entrevistador si sigue o termina."""
+    if getattr(session, "aviso_fallos", False):
+        return False
+    if session.current_index >= len(session.questions):
+        return False
+    return _contar_respuestas(session)["MAL"] >= LIMITE_FALLOS
+
+
+def _completar_restantes_como_mal(session: InterviewSession, motivo: str):
+    """Marca las preguntas pendientes como Mal para cerrar la entrevista."""
+    for indice in range(len(session.answers), len(session.questions)):
+        session.answers.append("MAL")
+        if motivo:
+            session.motives[indice] = motivo
+    session.current_index = len(session.questions)
+
+
+
 def _build_preguntas_log_text(session: InterviewSession) -> str:
     partes: list[str] = []
     for i, q in enumerate(session.questions, 1):
@@ -367,6 +421,7 @@ def mostrar_pregunta_actual(session: InterviewSession) -> discord.Embed:
         timestamp=discord.utils.utcnow(),
     )
     embed.add_field(name="Categor\u00eda", value=pregunta["categoria"], inline=True)
+    embed.add_field(name="Marcador", value=_marcador_texto(session), inline=False)
     resp = pregunta.get("respuesta_esperada", "")
     if resp:
         embed.add_field(name="Respuesta esperada", value=resp, inline=False)
@@ -530,6 +585,26 @@ async def _editar_mensaje_entrevista(
         )
 
 
+async def _mostrar_siguiente_pregunta(session: InterviewSession):
+    """Vuelve a mostrar la pregunta actual (o finaliza si ya no quedan)."""
+    if session.current_index >= len(session.questions):
+        embed = discord.Embed(
+            title="\U0001f4cb Entrevista finalizada",
+            description="Procesando resultado...",
+            color=discord.Color.green(),
+        )
+        session.estado = ESTADO_FINALIZADA
+        await _editar_mensaje_entrevista(session, None, embed=embed, view=None)
+        await finalizar_entrevista(session)
+        return
+    embed = mostrar_pregunta_actual(session)
+    await _editar_mensaje_entrevista(
+        session, None, embed=embed, view=QuestionView(session),
+    )
+    session.answered_current = False
+    _persistir_sesion(session)
+
+
 async def finalizar_entrevista(session: InterviewSession):
     session.estado = ESTADO_FINALIZADA
     try:
@@ -554,6 +629,15 @@ async def finalizar_entrevista(session: InterviewSession):
         return
 
     resultado = calcular_resultado(session)
+    motivo_cierre = getattr(session, "motivo_cierre", "")
+    if getattr(session, "rechazo_forzado", False):
+        # Una entrevista terminada a mano o por límite de fallos se rechaza
+        # aunque el conteo de errores diera aprobado.
+        resultado["resultado"] = "NO_APROBADO"
+        logger.info(
+            "[ENTREVISTA] Rechazo forzado: user=%s motivo=%s",
+            session.user_id, motivo_cierre or "(sin motivo)",
+        )
 
     try:
         entrevistas_db.guardar_entrevista(
@@ -662,7 +746,7 @@ async def finalizar_entrevista(session: InterviewSession):
 
         if channel and isinstance(channel, discord.TextChannel):
             try:
-                await channel.send(
+                mensaje_rechazo = (
                     f"\u274c **Entrevista no aprobada**\n\n"
                     f"Gracias por participar en la entrevista.\n\n"
                     f"En este momento no cumpliste con los requisitos necesarios para ingresar.\n\n"
@@ -671,6 +755,9 @@ async def finalizar_entrevista(session: InterviewSession):
                     f"este ticket ser\u00e1 cerrado.\n\n"
                     f"**Intento:** {session.intento}/{entrevistas_db.MAX_INTENTOS}"
                 )
+                if motivo_cierre:
+                    mensaje_rechazo += f"\n\n**Motivo:** {motivo_cierre}"
+                await channel.send(mensaje_rechazo)
             except Exception as e:
                 logger.warning("Error enviando mensaje de rechazo: %s", e)
 
@@ -683,6 +770,8 @@ async def finalizar_entrevista(session: InterviewSession):
             embed.add_field(name="Entrevistado", value=f"<@{session.user_id}>", inline=True)
             embed.add_field(name="Entrevistador", value=f"<@{session.staff_id}>", inline=True)
             embed.add_field(name="Resultado", value=f"NO APROBADO ({resultado['errores']} errores)", inline=False)
+            if motivo_cierre:
+                embed.add_field(name="Motivo", value=motivo_cierre[:1024], inline=False)
             embed.add_field(name="Intento", value=f"{session.intento}/{entrevistas_db.MAX_INTENTOS}", inline=True)
             embed.add_field(name="Fecha", value=discord.utils.utcnow().strftime("%d/%m/%Y %H:%M UTC"), inline=True)
             _agregar_preguntas_al_embed(embed, session)
@@ -883,6 +972,10 @@ class ReasonModal(Modal, title="Motivo de la respuesta"):
 
                 await interaction.response.defer()
 
+                if self.tipo == "MAL" and _debe_consultar_limite(self.session):
+                    await self._consultar_limite_fallos(interaction)
+                    return
+
                 if self.session.current_index >= len(self.session.questions):
                     embed = discord.Embed(
                         title="\U0001f4cb Entrevista finalizada",
@@ -911,6 +1004,47 @@ class ReasonModal(Modal, title="Motivo de la respuesta"):
                 self.session.modal_tipo = None
                 if self.session.estado not in ESTADOS_TERMINALES:
                     _persistir_sesion(self.session)
+
+    async def _consultar_limite_fallos(self, interaction: discord.Interaction):
+        """Avisa al entrevistador y espera su decisión: continuar o terminar."""
+        self.session.aviso_fallos = True
+        self.session.decision_pendiente = True
+        _persistir_sesion(self.session)
+
+        embed = discord.Embed(
+            title="\u26a0\ufe0f Límite de fallos",
+            description=(
+                "Se registraron 4 respuestas **Mal**.\n"
+                "¿Continuás la entrevista o la terminás?"
+            ),
+            color=discord.Color.orange(),
+        )
+        embed.add_field(
+            name="Marcador", value=_marcador_texto(self.session), inline=False,
+        )
+        embed.set_footer(
+            text="Si no respondés la consulta en unos minutos, la entrevista sigue.",
+        )
+
+        await _editar_mensaje_entrevista(
+            self.session, interaction, embed=embed, view=None,
+        )
+        try:
+            await interaction.followup.send(
+                embed=embed,
+                view=DecisionFallosView(self.session),
+                ephemeral=True,
+            )
+        except Exception:
+            logger.exception(
+                "[ENTREVISTA] No se pudo enviar la consulta de límite de fallos: "
+                "user=%s session=%s",
+                self.session.user_id, self.session.session_id,
+            )
+            # Nunca dejar la entrevista bloqueada por un aviso que no salió.
+            self.session.decision_pendiente = False
+            _persistir_sesion(self.session)
+            await _mostrar_siguiente_pregunta(self.session)
 
     async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
         self.session.processing = False
@@ -985,6 +1119,14 @@ class QuestionView(View):
         if self.session.estado != ESTADO_ACTIVA:
             await interaction.response.send_message(
                 _mensaje_no_activa(self.session),
+                ephemeral=True,
+            )
+            return False
+
+        if getattr(self.session, "decision_pendiente", False):
+            await interaction.response.send_message(
+                "Hay una consulta pendiente por límite de fallos: "
+                "continuá o terminá la entrevista desde el aviso ephemeral.",
                 ephemeral=True,
             )
             return False
@@ -1077,6 +1219,179 @@ class QuestionView(View):
             self.session.modal_tipo = "MAL"
             _persistir_sesion(self.session)
             await interaction.response.send_modal(ReasonModal(self.session, "MAL"))
+
+    @discord.ui.button(
+        label="Terminar entrevista",
+        style=discord.ButtonStyle.secondary,
+        emoji="\u274c",
+    )
+    async def terminar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        async with _get_flow_lock(self.session.user_id):
+            if not await self._validar_antes_de_mutar(interaction):
+                return
+            await interaction.response.send_modal(TerminarModal(self.session))
+
+
+class TerminarModal(Modal, title="Terminar entrevista"):
+    """Cierra la entrevista a mano: se rechaza y se registra el motivo."""
+
+    def __init__(self, session: InterviewSession):
+        super().__init__(timeout=MODAL_TIMEOUT)
+        self.session = session
+        self.motivo_input = TextInput(
+            label="Motivo del rechazo",
+            style=discord.TextStyle.paragraph,
+            placeholder="Explic\u00e1 por qu\u00e9 se termina la entrevista...",
+            max_length=500,
+            required=True,
+        )
+        self.add_item(self.motivo_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        motivo = self.motivo_input.value.strip()
+        if not motivo:
+            await interaction.response.send_message(
+                "\u274c El motivo es obligatorio.", ephemeral=True,
+            )
+            return
+        async with _get_flow_lock(self.session.user_id):
+            if self.session.estado != ESTADO_ACTIVA:
+                await interaction.response.send_message(
+                    _mensaje_no_activa(self.session), ephemeral=True,
+                )
+                return
+            if getattr(self.session, "decision_pendiente", False):
+                await interaction.response.send_message(
+                    "Primero resolv\u00e9 la consulta de l\u00edmite de fallos.",
+                    ephemeral=True,
+                )
+                return
+            self.session.processing = True
+            self.session.rechazo_forzado = True
+            self.session.motivo_cierre = motivo
+            _completar_restantes_como_mal(self.session, motivo)
+            self.session.estado = ESTADO_FINALIZADA
+            _persistir_sesion(self.session)
+            await interaction.response.defer()
+            embed = discord.Embed(
+                title="\U0001f4cb Entrevista finalizada",
+                description=(
+                    "El entrevistador termin\u00f3 la entrevista. "
+                    "Procesando resultado..."
+                ),
+                color=discord.Color.red(),
+            )
+            await _editar_mensaje_entrevista(
+                self.session, interaction, embed=embed, view=None,
+            )
+            await finalizar_entrevista(self.session)
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        self.session.processing = False
+        if self.session.estado not in ESTADOS_TERMINALES:
+            _persistir_sesion(self.session)
+        logger.exception("Error en TerminarModal: %s", error)
+
+
+class DecisionFallosView(View):
+    """Consulta al entrevistador tras 4 respuestas Mal: seguir o terminar."""
+
+    def __init__(self, session: InterviewSession):
+        super().__init__(timeout=MODAL_TIMEOUT)
+        self.session = session
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not getattr(self.session, "decision_pendiente", False):
+            await interaction.response.send_message(
+                "Esta consulta ya fue resuelta.", ephemeral=True,
+            )
+            return False
+        if interaction.user.id != self.session.staff_id:
+            await interaction.response.send_message(
+                "No ten\u00e9s permiso para decidir sobre esta entrevista.",
+                ephemeral=True,
+            )
+            return False
+        if self.session.estado != ESTADO_ACTIVA:
+            await interaction.response.send_message(
+                _mensaje_no_activa(self.session), ephemeral=True,
+            )
+            return False
+        return True
+
+    @discord.ui.button(label="Continuar", style=discord.ButtonStyle.success)
+    async def continuar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        async with _get_flow_lock(self.session.user_id):
+            if not getattr(self.session, "decision_pendiente", False):
+                await interaction.response.send_message(
+                    "Esta consulta ya fue resuelta.", ephemeral=True,
+                )
+                return
+            self.session.decision_pendiente = False
+            _persistir_sesion(self.session)
+            await interaction.response.edit_message(
+                content="\u2705 Continu\u00e1s la entrevista.",
+                embed=None,
+                view=None,
+            )
+            await _mostrar_siguiente_pregunta(self.session)
+            logger.info(
+                "[ENTREVISTA] L\u00edmite de fallos: se contin\u00faa. user=%s session=%s",
+                self.session.user_id, self.session.session_id,
+            )
+
+    @discord.ui.button(label="Terminar", style=discord.ButtonStyle.danger)
+    async def terminar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        async with _get_flow_lock(self.session.user_id):
+            if not getattr(self.session, "decision_pendiente", False):
+                await interaction.response.send_message(
+                    "Esta consulta ya fue resuelta.", ephemeral=True,
+                )
+                return
+            self.session.decision_pendiente = False
+            self.session.rechazo_forzado = True
+            self.session.motivo_cierre = MOTIVO_LIMITE_FALLOS
+            _completar_restantes_como_mal(self.session, MOTIVO_LIMITE_FALLOS)
+            self.session.estado = ESTADO_FINALIZADA
+            _persistir_sesion(self.session)
+            await interaction.response.edit_message(
+                content="\u274c Entrevista terminada por l\u00edmite de fallos.",
+                embed=None,
+                view=None,
+            )
+            embed = discord.Embed(
+                title="\U0001f4cb Entrevista finalizada",
+                description=(
+                    "Se alcanz\u00f3 el l\u00edmite de fallos. "
+                    "Procesando resultado..."
+                ),
+                color=discord.Color.red(),
+            )
+            await _editar_mensaje_entrevista(
+                self.session, None, embed=embed, view=None,
+            )
+            await finalizar_entrevista(self.session)
+            logger.info(
+                "[ENTREVISTA] L\u00edmite de fallos: se termina. user=%s session=%s",
+                self.session.user_id, self.session.session_id,
+            )
+
+    async def on_timeout(self) -> None:
+        if not getattr(self.session, "decision_pendiente", False):
+            return
+        async with _get_flow_lock(self.session.user_id):
+            if not getattr(self.session, "decision_pendiente", False):
+                return
+            self.session.decision_pendiente = False
+            _persistir_sesion(self.session)
+            logger.info(
+                "[ENTREVISTA] Consulta de l\u00edmite de fallos expirada, se contin\u00faa: "
+                "user=%s session=%s",
+                self.session.user_id, self.session.session_id,
+            )
+            if self.session.estado == ESTADO_ACTIVA:
+                await _mostrar_siguiente_pregunta(self.session)
+
 
 
 _recovery_locks: dict[int, asyncio.Lock] = {}
@@ -1188,6 +1503,7 @@ async def _recuperar_sesion(
         session.modal_open = False
         session.modal_opened_at = None
         session.modal_tipo = None
+        session.decision_pendiente = False
 
         if session.current_index >= len(session.questions):
             embed = discord.Embed(

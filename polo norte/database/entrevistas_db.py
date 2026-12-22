@@ -147,6 +147,22 @@ def init():
             ALTER TABLE {_TABLE_SESIONES}
             ADD COLUMN IF NOT EXISTS modal_tipo TEXT
         """)
+        cur.execute(f"""
+            ALTER TABLE {_TABLE_SESIONES}
+            ADD COLUMN IF NOT EXISTS rechazo_forzado BOOLEAN DEFAULT FALSE
+        """)
+        cur.execute(f"""
+            ALTER TABLE {_TABLE_SESIONES}
+            ADD COLUMN IF NOT EXISTS motivo_cierre TEXT DEFAULT ''
+        """)
+        cur.execute(f"""
+            ALTER TABLE {_TABLE_SESIONES}
+            ADD COLUMN IF NOT EXISTS decision_pendiente BOOLEAN DEFAULT FALSE
+        """)
+        cur.execute(f"""
+            ALTER TABLE {_TABLE_SESIONES}
+            ADD COLUMN IF NOT EXISTS aviso_fallos BOOLEAN DEFAULT FALSE
+        """)
 
         conn.commit()
         logger.info("Tablas de entrevistas listas (PostgreSQL)")
@@ -531,9 +547,10 @@ def guardar_sesion_entrevista(datos: dict):
             f"INSERT INTO {_TABLE_SESIONES} "
             "(user_id, staff_id, channel_id, guild_id, session_id, questions, current_index, "
             "answers, motives, intento, started_at, estado, processing, answered_current, "
-            "modal_open, modal_opened_at, modal_tipo) "
+            "modal_open, modal_opened_at, modal_tipo, rechazo_forzado, motivo_cierre, "
+            "decision_pendiente, aviso_fallos) "
             "VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s::jsonb, %s::jsonb, %s, %s, %s, "
-            "%s, %s, %s, %s, %s) "
+            "%s, %s, %s, %s, %s, %s, %s, %s, %s) "
             f"ON CONFLICT (user_id) DO UPDATE SET "
             f"staff_id = EXCLUDED.staff_id, channel_id = EXCLUDED.channel_id, "
             f"guild_id = EXCLUDED.guild_id, session_id = EXCLUDED.session_id, "
@@ -543,7 +560,10 @@ def guardar_sesion_entrevista(datos: dict):
             f"estado = EXCLUDED.estado, "
             f"processing = EXCLUDED.processing, answered_current = EXCLUDED.answered_current, "
             f"modal_open = EXCLUDED.modal_open, modal_opened_at = EXCLUDED.modal_opened_at, "
-            f"modal_tipo = EXCLUDED.modal_tipo, updated_at = NOW()",
+            f"modal_tipo = EXCLUDED.modal_tipo, rechazo_forzado = EXCLUDED.rechazo_forzado, "
+            f"motivo_cierre = EXCLUDED.motivo_cierre, "
+            f"decision_pendiente = EXCLUDED.decision_pendiente, "
+            f"aviso_fallos = EXCLUDED.aviso_fallos, updated_at = NOW()",
             (
                 datos["user_id"],
                 datos["staff_id"],
@@ -562,6 +582,10 @@ def guardar_sesion_entrevista(datos: dict):
                 datos.get("modal_open", False),
                 datos.get("modal_opened_at"),
                 datos.get("modal_tipo"),
+                datos.get("rechazo_forzado", False),
+                datos.get("motivo_cierre", ""),
+                datos.get("decision_pendiente", False),
+                datos.get("aviso_fallos", False),
             ),
         )
         conn.commit()
