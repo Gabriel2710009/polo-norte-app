@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from datetime import date
 from urllib import error as urllib_error
 from urllib import request as urllib_request
@@ -19,6 +20,29 @@ from services.ai_applications.extraction import validar_resultado
 logger = logging.getLogger("AIApplicationsProvider")
 
 _uso = {"dia": None, "llamadas": 0, "tokens": 0}
+
+# Códigos HTTP que sí vale la pena reintentar contra el mismo modelo.
+_CODIGOS_REINTENTABLES = (408, 425, 429, 500, 502, 503, 504)
+
+# Un modelo que falla (timeout, 5xx, 400...) se saltea por unos minutos para
+# no pagar su timeout en cada llamada. Si todos están en cooldown se usan igual.
+COOLDOWN_SEGUNDOS = 300
+_cooldown: dict[str, float] = {}
+
+
+def _cuerpo_error_http(error) -> str:
+    """Lee el cuerpo del error HTTP: NVIDIA explica ahí el motivo del 400."""
+    try:
+        crudo = error.read()
+        if isinstance(crudo, bytes):
+            crudo = crudo.decode("utf-8", "replace")
+        return " ".join(str(crudo).split())[:200]
+    except Exception:
+        return ""
+
+
+def _marcar_fallo_modelo(modelo: str):
+    _cooldown[modelo] = time.monotonic() + COOLDOWN_SEGUNDOS
 
 
 class ProviderError(Exception):
@@ -84,13 +108,22 @@ def _modelo_para(dificultad, config):
 
 
 def _modelos(config, dificultad="dificil"):
-    """Modelo enrutado primero y luego los fallbacks, sin repetir."""
+    """Modelo enrutado primero y luego los fallbacks, sin repetir.
+
+    Los modelos en cooldown (fallaron recién) se saltean; si todos lo están,
+    se devuelve la cadena completa para no quedarse sin intentos.
+    """
     principal = _modelo_para(dificultad, config)
     modelos = []
     for modelo in [principal] + list(config.get("fallback_models") or []):
         if modelo and modelo not in modelos:
             modelos.append(modelo)
-    return modelos
+    ahora = time.monotonic()
+    vigentes = [m for m in modelos if _cooldown.get(m, 0.0) <= ahora]
+    for modelo in modelos:
+        if modelo not in vigentes:
+            logger.warning("[AI] modelo_en_cooldown model=%s", modelo)
+    return vigentes or modelos
 
 
 async def _completar(cuerpo, config, dificultad="dificil", validar=None):
@@ -139,8 +172,9 @@ async def _completar(cuerpo, config, dificultad="dificil", validar=None):
                 )
                 return mensaje, tokens
             except urllib_error.HTTPError as e:
-                ultimo = f"HTTP_{e.code}"
-                if e.code not in (429, 500, 502, 503, 504) or intento == intentos:
+                detalle = _cuerpo_error_http(e)
+                ultimo = f"HTTP_{e.code}" + (f": {detalle}" if detalle else "")
+                if e.code not in _CODIGOS_REINTENTABLES or intento == intentos:
                     break
                 await asyncio.sleep(min(2 ** intento, 8))
             except Exception as e:
@@ -150,6 +184,7 @@ async def _completar(cuerpo, config, dificultad="dificil", validar=None):
                 if intento == intentos or _es_timeout(e):
                     break
                 await asyncio.sleep(min(2 ** intento, 8))
+        _marcar_fallo_modelo(modelo)
         if indice < len(modelos) - 1:
             logger.warning(
                 "[AI] modelo_fallido model=%s error=%s; probando fallback",

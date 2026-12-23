@@ -266,6 +266,7 @@ class TestProveedorUsaPromptConversacional(unittest.TestCase):
             "max_output_tokens": 100, "daily_call_budget": 5,
         }
         provider._uso.update(dia=None, llamadas=0, tokens=0)
+        provider._cooldown.clear()
         with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake"}, clear=False), \
              patch("urllib.request.urlopen", side_effect=urlopen):
             asyncio.run(provider.analyze(

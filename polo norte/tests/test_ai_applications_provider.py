@@ -1,8 +1,10 @@
 import asyncio
+import io
 import json
 import os
 import sys
 import unittest
+import urllib.error
 from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -58,6 +60,7 @@ class TestProveedor(unittest.TestCase):
 
     def setUp(self):
         provider._uso.update(dia=None, llamadas=0, tokens=0)
+        provider._cooldown.clear()
 
     def test_sin_api_key_no_hace_llamada(self):
         with patch.dict(os.environ, {"NVIDIA_API_KEY": ""}, clear=False), \
@@ -445,6 +448,117 @@ class TestProveedor(unittest.TestCase):
             res = asyncio.run(provider.chat_json({"m": "x"}, config, "sys"))
         self.assertFalse(res["ok"])
         self.assertIn("CONTENIDO_INVALIDO", res["error"] or "")
+
+
+def _http_error(code, cuerpo=b""):
+    return urllib.error.HTTPError(
+        "https://integrate.api.nvidia.com/v1/chat/completions",
+        code, "error", {}, io.BytesIO(cuerpo),
+    )
+
+
+class TestErroresHttpYCooldown(unittest.TestCase):
+
+    def setUp(self):
+        provider._uso.update(dia=None, llamadas=0, tokens=0)
+        provider._cooldown.clear()
+
+    def tearDown(self):
+        provider._cooldown.clear()
+
+    def test_http_400_incluye_cuerpo_en_el_error(self):
+        error = _http_error(400, b'{"message": "tools schema invalido"}')
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake"}, clear=False), \
+             patch("urllib.request.urlopen", side_effect=error), \
+             patch("asyncio.sleep", new_callable=AsyncMock):
+            res = analyze_sync({"mensajes": "x"}, dict(CONFIG, max_retries=0))
+        self.assertFalse(res["ok"])
+        self.assertIn("HTTP_400", res["error"])
+        self.assertIn("tools schema invalido", res["error"])
+
+    def test_http_400_no_se_reintenta(self):
+        llamadas = []
+
+        def urlopen(req, timeout=None):
+            llamadas.append(1)
+            raise _http_error(400, b"bad")
+
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake"}, clear=False), \
+             patch("urllib.request.urlopen", side_effect=urlopen), \
+             patch("asyncio.sleep", new_callable=AsyncMock):
+            with self.assertRaises(provider.ProviderError):
+                asyncio.run(provider._completar(
+                    {"messages": []}, dict(CONFIG, max_retries=4),
+                ))
+        self.assertEqual(len(llamadas), 1)
+
+    def test_http_503_se_reintenta(self):
+        llamadas = []
+
+        def urlopen(req, timeout=None):
+            llamadas.append(1)
+            if len(llamadas) == 1:
+                raise _http_error(503, b"unavailable")
+            return _respuesta("ok")
+
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake"}, clear=False), \
+             patch("urllib.request.urlopen", side_effect=urlopen), \
+             patch("asyncio.sleep", new_callable=AsyncMock):
+            mensaje, _ = asyncio.run(provider._completar(
+                {"messages": []}, dict(CONFIG, max_retries=1),
+            ))
+        self.assertEqual(len(llamadas), 2)
+        self.assertEqual(mensaje["content"], "ok")
+
+    def test_modelo_fallido_se_saltea_en_la_siguiente_llamada(self):
+        config = dict(
+            CONFIG, max_retries=0,
+            fallback_models=[
+                "nvidia/nemotron-3.5-bolt-e4b",
+                "nvidia/nemotron-3.5-lightning-30b-a3b",
+            ],
+        )
+        modelos = []
+        datos = {
+            "fields": {k: {"value": None, "evidence": None} for k in extraction.CAMPOS},
+            "issues": [], "questions": [],
+            "security_flags": {"injection": False, "insult": False},
+        }
+
+        def urlopen(req, timeout=None):
+            modelo = json.loads(req.data)["model"]
+            modelos.append(modelo)
+            if modelo != "nvidia/nemotron-3.5-lightning-30b-a3b":
+                raise TimeoutError("The read operation timed out")
+            return _respuesta(json.dumps(datos))
+
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake"}, clear=False), \
+             patch("urllib.request.urlopen", side_effect=urlopen), \
+             patch("asyncio.sleep", new_callable=AsyncMock):
+            analyze_sync({"mensajes": "x"}, config)
+            primera = list(modelos)
+            modelos.clear()
+            analyze_sync({"mensajes": "x"}, config)
+
+        self.assertEqual(primera, [
+            "nvidia/nemotron-3-ultra-550b-a55b",
+            "nvidia/nemotron-3.5-bolt-e4b",
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
+        ])
+        # Ultra y bolt quedaron en cooldown: la segunda llamada va directo a lightning.
+        self.assertEqual(modelos, ["nvidia/nemotron-3.5-lightning-30b-a3b"])
+
+    def test_cooldown_expira(self):
+        provider._cooldown["viejo"] = 100.0
+        config = {"model": "nuevo", "fallback_models": ["viejo"]}
+        with patch.object(provider.time, "monotonic", return_value=50.0):
+            self.assertEqual(provider._modelos(config), ["nuevo"])
+        with patch.object(provider.time, "monotonic", return_value=101.0):
+            self.assertEqual(provider._modelos(config), ["nuevo", "viejo"])
+
+    def test_si_todos_estan_en_cooldown_se_usan_igual(self):
+        provider._cooldown["unico"] = 1e18
+        self.assertEqual(provider._modelos({"model": "unico"}), ["unico"])
 
 
 if __name__ == "__main__":
