@@ -21,6 +21,7 @@ def _config():
     return {
         "rol_verificado": 1,
         "rol_despedido": 2,
+        "rol_retorno": 5,
         "rol_autorizado": 9,
         "categorias_busqueda": [3, 4, 5],
         "categoria_destino": 6,
@@ -63,6 +64,7 @@ class TestBuildEmbed(unittest.TestCase):
         campos = {f.name: f.value for f in embed.fields}
         self.assertIn("<@&1>", campos["Rol verificado"])
         self.assertIn("<@&2>", campos["Rol despedido"])
+        self.assertIn("<@&5>", campos["Rol de retorno"])
         self.assertIn("<@&9>", campos["Rol autorizado"])
         self.assertIn("<#3>", campos["Categorías de búsqueda"])
         self.assertIn("<#6>", campos["Categoría destino"])

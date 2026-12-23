@@ -64,6 +64,7 @@ class ConfigDespedirView(discord.ui.View):
         if self.panel == "expulsar":
             embed.add_field(name="Rol verificado", value=self._un_rol("rol_verificado"), inline=True)
             embed.add_field(name="Rol despedido", value=self._un_rol("rol_despedido"), inline=True)
+            embed.add_field(name="Rol de retorno", value=self._un_rol("rol_retorno"), inline=True)
             embed.add_field(name="Rol autorizado", value=self._un_rol("rol_autorizado"), inline=True)
             embed.add_field(
                 name="Categorías de búsqueda",
@@ -136,6 +137,7 @@ class ConfigDespedirView(discord.ui.View):
         if self.panel == "expulsar":
             self.add_item(EditButton("Rol verificado", 0, self._edit_rol_verificado))
             self.add_item(EditButton("Rol despedido", 0, self._edit_rol_despedido))
+            self.add_item(EditButton("Rol de retorno", 0, self._edit_rol_retorno))
             self.add_item(EditButton("Rol autorizado", 0, self._edit_rol_autorizado))
             self.add_item(EditButton("Categorías búsqueda", 1, self._edit_categorias_busqueda))
             self.add_item(EditButton("Categoría destino", 1, self._edit_categoria_destino))
@@ -166,6 +168,11 @@ class ConfigDespedirView(discord.ui.View):
 
     async def _edit_rol_despedido(self, interaction):
         await self._abrir_roles(interaction, "rol_despedido", "Rol **despedido**:")
+
+    async def _edit_rol_retorno(self, interaction):
+        await self._abrir_roles(
+            interaction, "rol_retorno", "Rol de **retorno** (se asigna si el usuario va a volver):"
+        )
 
     async def _edit_rol_autorizado(self, interaction):
         await self._abrir_roles(interaction, "rol_autorizado", "Rol **autorizado** para usar los comandos:")

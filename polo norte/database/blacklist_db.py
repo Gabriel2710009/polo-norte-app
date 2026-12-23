@@ -11,6 +11,7 @@ logger = logging.getLogger("BlacklistDB")
 
 _TABLE_BL = "blacklist_postulaciones"
 _TABLE_IN = "intentos_postulacion"
+_TABLE_RET = "retornos_postulacion"
 
 
 def _get_conn():
@@ -52,6 +53,15 @@ def init():
                 ticket_id TEXT NOT NULL,
                 fecha TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 motivo TEXT
+            )
+        """)
+        cur.execute(f"""
+            CREATE TABLE IF NOT EXISTS {_TABLE_RET} (
+                discord_id TEXT PRIMARY KEY,
+                staff_id TEXT,
+                rol_id TEXT,
+                fecha TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                usado_en TIMESTAMPTZ
             )
         """)
         cur.execute(f"""
@@ -214,6 +224,86 @@ def obtener_todos():
     try:
         cur.execute(f"SELECT discord_id FROM {_TABLE_BL}")
         return [row[0] for row in cur.fetchall()]
+    finally:
+        cur.close()
+        _close_conn(conn)
+
+
+# --- retornos_postulacion: expulsados que van a volver ---
+
+def registrar_retorno(discord_id: str, staff_id: str = None, rol_id: str = None) -> bool:
+    """Registra (o reactiva) el retorno de un usuario expulsado.
+
+    Si ya existía un registro, se reinicia ``usado_en`` para que vuelva a
+    contar como retorno pendiente.
+    """
+    conn = _get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            f"INSERT INTO {_TABLE_RET} (discord_id, staff_id, rol_id) "
+            "VALUES (%s, %s, %s) "
+            "ON CONFLICT (discord_id) DO UPDATE SET "
+            "staff_id = EXCLUDED.staff_id, rol_id = EXCLUDED.rol_id, "
+            "fecha = NOW(), usado_en = NULL",
+            (str(discord_id), str(staff_id or ""), str(rol_id or "")),
+        )
+        conn.commit()
+        logger.info("Retorno registrado: discord_id=%s staff=%s", discord_id, staff_id)
+        return True
+    except Exception as e:
+        conn.rollback()
+        logger.warning("Error registrando retorno: %s", e)
+        return False
+    finally:
+        cur.close()
+        _close_conn(conn)
+
+
+def obtener_retorno(discord_id: str):
+    conn = _get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(f"SELECT * FROM {_TABLE_RET} WHERE discord_id = %s", (str(discord_id),))
+        row = cur.fetchone()
+        if row:
+            cols = [desc[0] for desc in cur.description]
+            return dict(zip(cols, row))
+        return None
+    finally:
+        cur.close()
+        _close_conn(conn)
+
+
+def retorno_pendiente(discord_id: str) -> bool:
+    conn = _get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            f"SELECT 1 FROM {_TABLE_RET} WHERE discord_id = %s AND usado_en IS NULL",
+            (str(discord_id),),
+        )
+        return cur.fetchone() is not None
+    finally:
+        cur.close()
+        _close_conn(conn)
+
+
+def marcar_retorno_usado(discord_id: str) -> bool:
+    conn = _get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            f"UPDATE {_TABLE_RET} SET usado_en = NOW() "
+            "WHERE discord_id = %s AND usado_en IS NULL",
+            (str(discord_id),),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+    except Exception as e:
+        conn.rollback()
+        logger.warning("Error marcando retorno usado: %s", e)
+        return False
     finally:
         cur.close()
         _close_conn(conn)

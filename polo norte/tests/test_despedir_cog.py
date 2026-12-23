@@ -36,6 +36,7 @@ def _config():
     return {
         "rol_verificado": 1,
         "rol_despedido": 2,
+        "rol_retorno": 5,
         "rol_autorizado": 9,
         "categorias_busqueda": [1307135109132189766],
         "categoria_destino": 1345688584249933926,
@@ -209,6 +210,44 @@ class TestAcciones(unittest.TestCase):
         roles_finales = member.edit.call_args.kwargs["roles"]
         self.assertEqual(roles_finales, [despedido, verificado, intocable])
 
+    def test_asignar_rol_retorno_lo_agrega(self):
+        rol = _rol(5, "retorno", 50)
+        member = Mock(spec=discord.Member)
+        member.guild.get_role.return_value = rol
+        member.roles = []
+        member.add_roles = AsyncMock()
+
+        resultado, error = _await(cog._asignar_rol_retorno(member, _config()))
+
+        self.assertIs(resultado, rol)
+        self.assertIsNone(error)
+        member.add_roles.assert_awaited_once_with(
+            rol, reason="Expulsión: el usuario va a volver"
+        )
+
+    def test_asignar_rol_retorno_ya_presente_no_reasigna(self):
+        rol = _rol(5, "retorno", 50)
+        member = Mock(spec=discord.Member)
+        member.guild.get_role.return_value = rol
+        member.roles = [rol]
+        member.add_roles = AsyncMock()
+
+        resultado, error = _await(cog._asignar_rol_retorno(member, _config()))
+
+        self.assertIs(resultado, rol)
+        self.assertIsNone(error)
+        member.add_roles.assert_not_awaited()
+
+    def test_asignar_rol_retorno_sin_configurar(self):
+        config = _config()
+        config["rol_retorno"] = 0
+        member = Mock(spec=discord.Member)
+
+        resultado, error = _await(cog._asignar_rol_retorno(member, config))
+
+        self.assertIsNone(resultado)
+        self.assertIn("no configurado", error)
+
     def test_reemplazar_roles_sin_permisos(self):
         guild = MagicMock()
         guild.me.guild_permissions.manage_roles = False
@@ -269,6 +308,19 @@ class TestComandos(unittest.TestCase):
         kwargs = interaction.edit_original_response.call_args.kwargs
         self.assertIsInstance(kwargs["view"], cog.ConfirmarView)
 
+    def test_expulsar_volver_si_se_guarda_en_el_estado(self):
+        interaction = _interaction()
+        usuario = Mock(spec=discord.Member)
+        usuario.id = 7
+        usuario.mention = "@u"
+        usuario.bot = False
+        canal = Mock(spec=discord.TextChannel)
+        with patch.object(cog.config_manager, "load_despedir_config", return_value=_config()), \
+             patch.object(cog, "_detectar_candidatos", new=AsyncMock(return_value=[(canal, "razón")])):
+            _await(cog.expulsar.callback(interaction, usuario, "avisos", "si"))
+        vista = interaction.edit_original_response.call_args.kwargs["view"]
+        self.assertTrue(vista.estado.volver)
+
     def test_expulsar_pide_canal_cuando_no_hay_candidatos(self):
         interaction = _interaction()
         usuario = Mock(spec=discord.Member)
@@ -291,12 +343,15 @@ class TestComandos(unittest.TestCase):
 
 
 class TestVistas(unittest.TestCase):
-    def _estado(self, candidatos):
+    def _estado(self, candidatos, volver=False):
         usuario = Mock(spec=discord.Member)
+        usuario.id = 7
         usuario.mention = "@u"
+        usuario.roles = []
+        usuario.add_roles = AsyncMock()
         return cog.EstadoExpulsion(
             staff_id=42, usuario=usuario, motivo="avisos",
-            config=_config(), candidatos=candidatos,
+            config=_config(), candidatos=candidatos, volver=volver,
         )
 
     def test_saltar_avanza_y_luego_pide_canal(self):
@@ -349,6 +404,38 @@ class TestVistas(unittest.TestCase):
         self.assertIn("avisos", texto)
         self.assertTrue(estado.procesado)
         interaction.edit_original_response.assert_awaited()
+
+    def test_procesar_confirmado_con_volver_asigna_rol_retorno(self):
+        canal = Mock(spec=discord.TextChannel)
+        canal.mention = "#canal"
+        canal_aviso = Mock()
+        canal_aviso.send = AsyncMock()
+        bot = Mock()
+        bot.get_channel.return_value = canal_aviso
+
+        estado = self._estado([(canal, "a")], volver=True)
+        rol_retorno = _rol(5, "retorno", 50)
+        estado.usuario.guild.get_role.return_value = rol_retorno
+
+        interaction = _interaction()
+        interaction.client = bot
+        vista = Mock()
+        vista.children = []
+
+        roles = {
+            "ok": True, "eliminados": [], "asignados": [],
+            "inamovibles": [], "errores": [],
+        }
+        with patch.object(cog, "_mover_canal", new=AsyncMock(return_value=(True, None))), \
+             patch.object(cog, "_reemplazar_roles", new=AsyncMock(return_value=roles)), \
+             patch.object(cog, "_enviar_auditoria", new=AsyncMock()), \
+             patch.object(cog.blacklist_db, "registrar_retorno", return_value=True) as registrar:
+            _await(cog._procesar_confirmado(interaction, estado, canal, vista))
+
+        estado.usuario.add_roles.assert_awaited_once_with(
+            rol_retorno, reason="Expulsión: el usuario va a volver"
+        )
+        registrar.assert_called_once_with("7", "42", "5")
 
     def test_procesar_confirmado_no_repite(self):
         estado = self._estado([])

@@ -6,7 +6,9 @@ from discord import app_commands
 from discord.ext import commands
 
 from database import blacklist_db as db
+from services import aprobar as aprobar_service
 from services import log_actions
+from utils import config_manager
 
 logger = logging.getLogger("BlacklistCog")
 
@@ -45,6 +47,10 @@ _creadores_resueltos: dict[int, int] = {}
 # No se persiste: el startup_scan vuelve a cubrir los abiertos al reiniciar.
 _tickets_verificados: set[int] = set()
 
+# Tickets cuyo retorno ya se procesó en esta sesión. El guard persistente es
+# la columna usado_en de retornos_postulacion.
+_tickets_retorno_procesados: set[int] = set()
+
 logger_scanner = logging.getLogger("BlacklistScanner")
 
 
@@ -80,6 +86,74 @@ def _es_staff(member: discord.Member) -> bool:
     if any(role.id in BLACKLIST_BYPASS_ROLE_IDS for role in member.roles):
         return True
     return False
+
+
+async def _es_retornante(member: discord.Member) -> bool:
+    """True si el usuario fue expulsado marcando que va a volver.
+
+    Se reconoce por el rol de retorno o por un registro pendiente en la DB.
+    """
+    try:
+        config = config_manager.load_despedir_config()
+        rol_id = int(config.get("rol_retorno", 0) or 0)
+        if rol_id:
+            rol = member.guild.get_role(rol_id)
+            if rol is not None and rol in member.roles:
+                return True
+        if db.retorno_pendiente(str(member.id)):
+            return True
+    except Exception as e:
+        logger_scanner.warning("No se pudo consultar retorno de %s: %s", member.id, e)
+    return False
+
+
+async def _auto_aprobar_retorno(channel, miembro) -> dict:
+    """Aplica la aprobación automática a un retornante y limpia su estado."""
+    resultado = await aprobar_service.ejecutar_aprobacion(
+        miembro, channel.guild.me, channel, origen="retorno_auto"
+    )
+    ok = bool(resultado.get("exito")) or resultado.get("mensaje") == "sin_cambios"
+
+    if ok:
+        try:
+            db.marcar_retorno_usado(str(miembro.id))
+        except Exception as e:
+            logger_scanner.warning(
+                "No se pudo marcar retorno usado para %s: %s", miembro.id, e
+            )
+        try:
+            config = config_manager.load_despedir_config()
+            rol_id = int(config.get("rol_retorno", 0) or 0)
+            rol = channel.guild.get_role(rol_id) if rol_id else None
+            if rol is not None and rol in miembro.roles:
+                await miembro.remove_roles(rol, reason="Retorno aceptado")
+        except Exception as e:
+            logger_scanner.warning(
+                "No se pudo quitar el rol de retorno a %s: %s", miembro.id, e
+            )
+
+    try:
+        if ok:
+            await channel.send(
+                f"\U0001f501 {miembro.mention} figura como **retornante**: "
+                "se aplicó la aprobación automática. "
+                "El staff debe revisar porcentaje y categoría."
+            )
+        else:
+            await channel.send(
+                f"\u26a0\ufe0f {miembro.mention} figura como retornante, pero la "
+                "aprobación automática no se pudo completar. Revisar permisos del bot."
+            )
+    except (discord.Forbidden, discord.HTTPException):
+        logger_scanner.warning("No se pudo avisar en el ticket %s", channel.id)
+
+    log_actions.log_info(
+        "\U0001f501 Retorno automático" if ok else "\u26a0\ufe0f Retorno con error",
+        f"**Usuario:** {miembro} (`{miembro.id}`)\n"
+        f"**Ticket:** {channel.mention}\n"
+        f"**Resultado:** {resultado.get('mensaje', 'sin detalle')}",
+    )
+    return resultado
 
 
 def _tiene_permiso(member: discord.Member) -> bool:
@@ -1227,6 +1301,15 @@ async def check_ticket_blacklist(
             f"**Raz\u00f3n:** Tiene rol de staff/bypass \u2014 no se aplic\u00f3 blacklist.",
         )
         return False
+
+    if channel.id not in _tickets_retorno_procesados and await _es_retornante(miembro):
+        _tickets_retorno_procesados.add(channel.id)
+        logger_scanner.info(
+            "[%s] Ticket %s: creador %s es retornante, aprobación automática",
+            origen, channel.id, usuario_id,
+        )
+        await _auto_aprobar_retorno(channel, miembro)
+        return True
 
     en_blacklist = False
     registro = None

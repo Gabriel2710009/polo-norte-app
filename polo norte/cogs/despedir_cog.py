@@ -8,6 +8,7 @@ from discord import app_commands
 
 from utils import config_manager
 from services import log_actions
+from database import blacklist_db
 
 logger = logging.getLogger("DespedirCog")
 
@@ -186,6 +187,29 @@ async def _reemplazar_roles(member, config: dict, motivo: str) -> dict:
     return resultado
 
 
+async def _asignar_rol_retorno(member, config: dict):
+    """Asigna el rol de retorno cuando el usuario va a volver.
+
+    Devuelve ``(rol, error)``. Si el rol ya lo tiene, no lo reasigna.
+    """
+    rol_id = int(config.get("rol_retorno", 0) or 0)
+    if not rol_id:
+        return None, "rol de retorno no configurado"
+    guild = member.guild
+    rol = guild.get_role(rol_id)
+    if rol is None:
+        return None, f"el rol de retorno {rol_id} no existe en el servidor"
+    if rol in member.roles:
+        return rol, None
+    try:
+        await member.add_roles(rol, reason="Expulsión: el usuario va a volver")
+        return rol, None
+    except discord.Forbidden:
+        return None, "el bot no tiene jerarquía para asignar el rol de retorno"
+    except discord.HTTPException as exc:
+        return None, f"error de Discord al asignar el rol de retorno: {exc}"
+
+
 async def _enviar_auditoria(bot, config: dict, embed: discord.Embed):
     canal_id = int(config.get("canal_logs", 0) or 0) or int(os.getenv("LOG_CHANNEL_ID", 0) or 0)
     canal = bot.get_channel(canal_id) if canal_id else None
@@ -207,6 +231,7 @@ class EstadoExpulsion:
     candidatos: list
     indice: int = 0
     procesado: bool = False
+    volver: bool = False
 
 
 class CanalManualModal(discord.ui.Modal, title="Canal del usuario"):
@@ -339,6 +364,16 @@ async def _procesar_confirmado(interaction, estado: EstadoExpulsion, canal, vist
     roles = await _reemplazar_roles(usuario, config, motivo)
     errores.extend(roles["errores"])
 
+    rol_retorno = None
+    if estado.volver:
+        rol_retorno, error_retorno = await _asignar_rol_retorno(usuario, config)
+        if error_retorno:
+            errores.append(f"Retorno: {error_retorno}")
+        elif not blacklist_db.registrar_retorno(
+            str(usuario.id), str(interaction.user.id), str(rol_retorno.id)
+        ):
+            errores.append("Retorno: no se pudo registrar en la base de datos")
+
     canal_aviso = bot.get_channel(int(config.get("canal_despedido", 0) or 0))
     aviso_enviado = False
     if canal_aviso is None:
@@ -381,6 +416,12 @@ async def _procesar_confirmado(interaction, estado: EstadoExpulsion, canal, vist
 
     embed.add_field(name="Roles eliminados", value=nombres(roles["eliminados"]), inline=False)
     embed.add_field(name="Roles asignados", value=nombres(roles["asignados"]), inline=True)
+    if estado.volver:
+        embed.add_field(
+            name="Rol de retorno",
+            value=rol_retorno.mention if rol_retorno else "No asignado",
+            inline=True,
+        )
     if roles["inamovibles"]:
         embed.add_field(
             name="\u26d4 Roles no removibles (jerarquía)",
@@ -400,6 +441,10 @@ async def _procesar_confirmado(interaction, estado: EstadoExpulsion, canal, vist
         f"\u2705 {usuario.mention} expulsado: canal {canal.mention} movido, "
         "roles reemplazados y aviso enviado."
     ]
+    if estado.volver:
+        partes.append(
+            f"\U0001f501 Rol de retorno: {rol_retorno.mention if rol_retorno else 'no asignado'}."
+        )
     if errores:
         partes.append("\u26a0\ufe0f Incidencias:\n" + "\n".join(f"\u2022 {e}" for e in errores))
     await interaction.edit_original_response(content="\n".join(partes), embed=None, view=None)
@@ -417,11 +462,17 @@ async def _procesar_confirmado(interaction, estado: EstadoExpulsion, canal, vist
 @app_commands.describe(
     usuario="Usuario a expulsar",
     motivo="Motivo de la expulsión (opcional)",
+    volver="¿El usuario va a volver? Si es Sí, se asigna el rol de retorno",
 )
+@app_commands.choices(volver=[
+    app_commands.Choice(name="Sí", value="si"),
+    app_commands.Choice(name="No", value="no"),
+])
 async def expulsar(
     interaction: discord.Interaction,
     usuario: discord.Member,
     motivo: str = "Sin motivo registrado",
+    volver: str = "no",
 ):
     if not interaction.guild:
         await interaction.response.send_message(
@@ -445,12 +496,14 @@ async def expulsar(
     candidatos = await _detectar_candidatos(
         interaction.client, interaction.guild, usuario, config
     )
+    volver_si = getattr(volver, "value", volver) == "si"
     estado = EstadoExpulsion(
         staff_id=interaction.user.id,
         usuario=usuario,
         motivo=motivo,
         config=config,
         candidatos=candidatos,
+        volver=volver_si,
     )
 
     if not candidatos:

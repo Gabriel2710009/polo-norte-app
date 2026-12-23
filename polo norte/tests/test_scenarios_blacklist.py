@@ -23,8 +23,16 @@ class TestCheckTicketBlacklist(unittest.TestCase):
     def setUp(self):
         blacklist_cog._tickets_notificados.clear()
         blacklist_cog._creadores_resueltos.clear()
+        blacklist_cog._tickets_retorno_procesados.clear()
         self._cat_id_original = blacklist_cog.POSTULACIONES_CATEGORY_ID
         blacklist_cog.POSTULACIONES_CATEGORY_ID = 9999
+        self._retorno_patch = patch(
+            "cogs.blacklist_cog._es_retornante",
+            new_callable=AsyncMock,
+            return_value=False,
+        )
+        self._retorno_patch.start()
+        self.addCleanup(self._retorno_patch.stop)
 
         self.bot = Mock()
         self.bot.user.id = 999
@@ -171,6 +179,83 @@ class TestCheckTicketBlacklist(unittest.TestCase):
                         )
                         self.assertFalse(ok)
                         notify.assert_not_called()
+
+    def test_retornante_autoaprueba_y_omite_blacklist(self):
+        miembro = Mock(id=111, mention="<@111>")
+        with patch("cogs.blacklist_cog._identificar_creador", return_value=111), \
+             patch.object(self.canal.guild, "get_member", return_value=miembro), \
+             patch("cogs.blacklist_cog._es_staff", return_value=False), \
+             patch("cogs.blacklist_cog._es_retornante", new_callable=AsyncMock, return_value=True), \
+             patch("cogs.blacklist_cog._auto_aprobar_retorno", new_callable=AsyncMock) as auto, \
+             patch("cogs.blacklist_cog.db.obtener") as obtener, \
+             patch("cogs.blacklist_cog._notificar_blacklist", new_callable=AsyncMock) as notify:
+            ok = self._run(
+                blacklist_cog.check_ticket_blacklist(self.canal, self.bot, origen="test")
+            )
+        self.assertTrue(ok)
+        auto.assert_awaited_once_with(self.canal, miembro)
+        obtener.assert_not_called()
+        notify.assert_not_called()
+
+    def test_retornante_no_reprocesa_el_mismo_ticket(self):
+        miembro = Mock(id=111, mention="<@111>")
+        blacklist_cog._tickets_retorno_procesados.add(self.canal.id)
+        with patch("cogs.blacklist_cog._identificar_creador", return_value=111), \
+             patch.object(self.canal.guild, "get_member", return_value=miembro), \
+             patch("cogs.blacklist_cog._es_staff", return_value=False), \
+             patch("cogs.blacklist_cog._es_retornante", new_callable=AsyncMock, return_value=True) as ret, \
+             patch("cogs.blacklist_cog._auto_aprobar_retorno", new_callable=AsyncMock) as auto, \
+             patch("cogs.blacklist_cog.db.obtener", return_value=None):
+            ok = self._run(
+                blacklist_cog.check_ticket_blacklist(self.canal, self.bot, origen="test")
+            )
+        self.assertFalse(ok)
+        ret.assert_not_awaited()
+        auto.assert_not_awaited()
+
+    def test_auto_aprobar_retorno_exitoso_limpia_estado(self):
+        rol = Mock(id=5)
+        miembro = Mock(id=111, mention="<@111>")
+        miembro.roles = [rol]
+        miembro.remove_roles = AsyncMock()
+        canal = Mock(id=5001, mention="<#5001>")
+        canal.guild.get_role.return_value = rol
+        canal.send = AsyncMock()
+
+        with patch.object(
+                blacklist_cog.aprobar_service, "ejecutar_aprobacion",
+                new_callable=AsyncMock,
+                return_value={"exito": True, "mensaje": "con_cambios"},
+             ), \
+             patch.object(blacklist_cog.db, "marcar_retorno_usado", return_value=True) as marcar, \
+             patch.object(blacklist_cog.config_manager, "load_despedir_config",
+                          return_value={"rol_retorno": 5}), \
+             patch.object(blacklist_cog.log_actions, "log_info"):
+            self._run(blacklist_cog._auto_aprobar_retorno(canal, miembro))
+
+        marcar.assert_called_once_with("111")
+        miembro.remove_roles.assert_awaited_once()
+        canal.send.assert_awaited_once()
+
+    def test_auto_aprobar_retorno_fallido_no_marca_usado(self):
+        miembro = Mock(id=111, mention="<@111>")
+        miembro.roles = []
+        miembro.remove_roles = AsyncMock()
+        canal = Mock(id=5001, mention="<#5001>")
+        canal.send = AsyncMock()
+
+        with patch.object(
+                blacklist_cog.aprobar_service, "ejecutar_aprobacion",
+                new_callable=AsyncMock,
+                return_value={"exito": False, "mensaje": "bot_sin_permisos"},
+             ), \
+             patch.object(blacklist_cog.db, "marcar_retorno_usado") as marcar, \
+             patch.object(blacklist_cog.log_actions, "log_info"):
+            self._run(blacklist_cog._auto_aprobar_retorno(canal, miembro))
+
+        marcar.assert_not_called()
+        miembro.remove_roles.assert_not_awaited()
+        self.assertIn("\u26a0", canal.send.call_args.args[0])
 
 
 class TestLimpieza(unittest.TestCase):
@@ -335,6 +420,57 @@ class TestScanOpenTickets(unittest.TestCase):
             with patch.object(blacklist_cog, "check_ticket_blacklist", new_callable=AsyncMock) as check:
                 self._run(blacklist_cog.scan_open_tickets(bot))
                 check.assert_awaited_once_with(canal1, bot, origen="startup_scan")
+
+
+class TestRetornante(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(cls.loop)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.loop.close()
+
+    def _run(self, coro):
+        return self.loop.run_until_complete(coro)
+
+    def _member(self, roles=None, guild_role=None):
+        member = Mock()
+        member.id = 111
+        member.roles = roles or []
+        member.guild.get_role.return_value = guild_role
+        return member
+
+    def test_retornante_por_rol(self):
+        rol = Mock(id=5)
+        member = self._member(roles=[rol], guild_role=rol)
+        with patch.object(blacklist_cog.config_manager, "load_despedir_config",
+                          return_value={"rol_retorno": 5}), \
+             patch.object(blacklist_cog.db, "retorno_pendiente", return_value=False):
+            self.assertTrue(self._run(blacklist_cog._es_retornante(member)))
+
+    def test_retornante_por_registro_pendiente(self):
+        member = self._member(guild_role=None)
+        with patch.object(blacklist_cog.config_manager, "load_despedir_config",
+                          return_value={"rol_retorno": 5}), \
+             patch.object(blacklist_cog.db, "retorno_pendiente", return_value=True):
+            self.assertTrue(self._run(blacklist_cog._es_retornante(member)))
+
+    def test_no_retornante(self):
+        member = self._member(guild_role=None)
+        with patch.object(blacklist_cog.config_manager, "load_despedir_config",
+                          return_value={"rol_retorno": 5}), \
+             patch.object(blacklist_cog.db, "retorno_pendiente", return_value=False):
+            self.assertFalse(self._run(blacklist_cog._es_retornante(member)))
+
+    def test_error_db_no_rompe(self):
+        member = self._member(guild_role=None)
+        with patch.object(blacklist_cog.config_manager, "load_despedir_config",
+                          return_value={"rol_retorno": 5}), \
+             patch.object(blacklist_cog.db, "retorno_pendiente", side_effect=Exception("sin DB")):
+            self.assertFalse(self._run(blacklist_cog._es_retornante(member)))
 
 
 if __name__ == "__main__":

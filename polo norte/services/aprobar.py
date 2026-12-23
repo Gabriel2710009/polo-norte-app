@@ -19,6 +19,8 @@ def _tiene_permiso(member: discord.Member) -> bool:
 
 
 def _obtener_tipo_acceso(member: discord.Member) -> str:
+    if getattr(member, "bot", False):
+        return "\U0001f916 Autom\u00e1tico (retorno)"
     if member.guild_permissions.administrator:
         return "\U0001f6e1\ufe0f Administrador"
     if member.guild_permissions.manage_roles:

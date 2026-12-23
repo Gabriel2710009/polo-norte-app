@@ -106,6 +106,8 @@ def save_bienvenida_config(config: dict, actualizado_por: str = ""):
 DEFAULT_DESPEDIR_CONFIG = {
     "rol_verificado": 1306131425304514611,
     "rol_despedido": 1307889268227837962,
+    # Se asigna además de la expulsión cuando en /expulsar se elige volver=Sí.
+    "rol_retorno": 1424294193374953512,
     "categorias_busqueda": [
         1307135109132189766,
         1338628970467426344,
