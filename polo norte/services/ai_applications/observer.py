@@ -1009,7 +1009,14 @@ async def _rechazar_por_staff(app, message):
     if not _config.get("actions_enabled", False) or \
             str(_config.get("mode", "live")).lower() != "live":
         return None
-    if app.get("state") in ("BLOQUEADO", "ARCHIVADO"):
+    if app.get("state") == "ARCHIVADO":
+        await _confirmar_staff(
+            app, message,
+            "ℹ️ La postulación ya estaba cerrada; no hice cambios.",
+            "rechazo_ya_cerrada",
+        )
+        return {"status": "YA_CERRADA"}
+    if app.get("state") == "BLOQUEADO":
         return None
     channel = getattr(message, "channel", None)
     if channel is None:
@@ -1102,9 +1109,12 @@ _RENOMBRAR_CANAL = re.compile(
     r"pon\w*\s+(?:el\s+)?(?:nombre|ticket|canal)|"
     r"que\s+(?:el\s+canal\s+)?se\s+llame)"
     r"[^\n,.;]{0,25}?\b(?:a|como|en)\b[\s,;:]*[`\"']?"
-    r"([\w-]+(?:\s+[\w-]+){0,5})",
+    r"([\w-]+(?:[ \t]+[\w-]+){0,5})",
     re.IGNORECASE,
 )
+
+# El nombre termina donde arranca otra orden: «cerrado-abandono y rechaza…».
+_CORTE_NOMBRE = re.compile(r"[ \t]+(?:y|e|and)[ \t]+", re.IGNORECASE)
 
 
 def _nombre_canal_ordenado(contenido):
@@ -1112,7 +1122,7 @@ def _nombre_canal_ordenado(contenido):
     match = _RENOMBRAR_CANAL.search(contenido or "")
     if not match:
         return None
-    nombre = match.group(1).strip()
+    nombre = _CORTE_NOMBRE.split(match.group(1).strip(), maxsplit=1)[0].strip()
     if nombre.lower() in {"la", "el", "los", "las", "un", "una", "eso", "esto"}:
         return None
     return nombre

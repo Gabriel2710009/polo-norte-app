@@ -390,5 +390,55 @@ class TestRecuperacionYModo(Base):
         self.assertFalse(obs._config["enabled"])
 
 
+class TestNombreCanalOrdenado(unittest.TestCase):
+    """El renombrado toma solo el nombre, nunca la orden que viene detrás."""
+
+    def test_corta_en_conjuncion(self):
+        self.assertEqual(
+            obs._nombre_canal_ordenado(
+                "cambia el ticket a cerrado-abandono y rechaza la postulación"
+            ),
+            "cerrado-abandono",
+        )
+
+    def test_corta_en_salto_de_linea(self):
+        self.assertEqual(
+            obs._nombre_canal_ordenado(
+                "cambia el ticket a cerrado-abandono\n\nY rechaza la postulación."
+            ),
+            "cerrado-abandono",
+        )
+
+    def test_nombre_con_guiones_se_conserva(self):
+        self.assertEqual(
+            obs._nombre_canal_ordenado("renombrá el canal a test-completado"),
+            "test-completado",
+        )
+
+    def test_sin_orden_de_renombrar(self):
+        self.assertIsNone(
+            obs._nombre_canal_ordenado("rechaza la postulación")
+        )
+
+
+class TestRechazoStaff(Base):
+
+    def test_rechazo_en_postulacion_ya_archivada_avisa(self):
+        app = {"id": 1, "state": "ARCHIVADO", "user_id": "111"}
+        message = Mock()
+        message.channel = Mock()
+        message.channel.id = 5001
+        message.author.id = 123
+        message.id = 900
+        with patch.object(obs, "_config",
+                          {"actions_enabled": True, "mode": "live"}), \
+             patch.object(obs, "_confirmar_staff",
+                          AsyncMock(return_value=None)) as avisar:
+            salida = self._run(obs._rechazar_por_staff(app, message))
+        self.assertEqual(salida, {"status": "YA_CERRADA"})
+        avisar.assert_awaited_once()
+        self.assertIn("ya estaba cerrada", avisar.call_args.args[2])
+
+
 if __name__ == "__main__":
     unittest.main()

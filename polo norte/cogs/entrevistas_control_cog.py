@@ -38,6 +38,29 @@ def _wake_event() -> asyncio.Event:
     return _reapertura_wake
 
 
+def _categoria_tickets() -> int:
+    """Categoría de los tickets de postulación, definida por el módulo de blacklist."""
+    try:
+        from cogs import blacklist_cog
+        return int(getattr(blacklist_cog, "POSTULACIONES_CATEGORY_ID", 0) or 0)
+    except Exception:
+        return 0
+
+
+def es_ticket_de_postulacion(message) -> bool:
+    """True si el mensaje viene de un ticket de postulación.
+
+    Dentro de un ticket las órdenes de abrir/cerrar postulaciones no se
+    interpretan: «cerrá la postulación» ahí significa cerrar ESA postulación,
+    no todas. De eso se encarga el bot del ticket.
+    """
+    canal = getattr(message, "channel", None)
+    if canal is None:
+        return False
+    categoria = _categoria_tickets()
+    return bool(categoria) and getattr(canal, "category_id", None) == categoria
+
+
 def menciona_al_bot(message, bot_user) -> bool:
     user_id = getattr(bot_user, "id", None)
     if user_id is None:
@@ -113,6 +136,13 @@ async def manejar_orden(message, bot, config: dict | None = None) -> bool:
         return False
     autor = getattr(message, "author", None)
     if autor is None or getattr(autor, "bot", False):
+        return False
+    if es_ticket_de_postulacion(message):
+        logger.info(
+            "Orden de entrevistas ignorada dentro de un ticket de postulación: canal=%s autor=%s",
+            getattr(getattr(message, "channel", None), "id", None),
+            getattr(autor, "id", None),
+        )
         return False
     mencionado = menciona_al_bot(message, getattr(bot, "user", None))
     en_anuncios = (

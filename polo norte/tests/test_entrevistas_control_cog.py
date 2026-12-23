@@ -99,6 +99,26 @@ class TestManejarOrden(Base):
         self.assertFalse(self._run(cog.manejar_orden(msg, self.bot, config={})))
         msg.reply.assert_not_awaited()
 
+    def test_ignora_ticket_de_postulacion(self):
+        msg = self._mensaje()
+        msg.channel.category_id = 4242
+        with patch.object(cog, "_categoria_tickets", return_value=4242), \
+             patch.object(cog.control_ia, "interpretar", AsyncMock()) as interpretar:
+            atendido = self._run(cog.manejar_orden(msg, self.bot, config={}))
+        self.assertFalse(atendido)
+        interpretar.assert_not_called()
+        msg.reply.assert_not_awaited()
+
+    def test_fuera_de_la_categoria_de_tickets_sigue_atendiendo(self):
+        msg = self._mensaje()
+        msg.channel.category_id = 99
+        with patch.object(cog, "_categoria_tickets", return_value=4242), \
+             self._con_ia({"accion": "consultar"}), \
+             patch.object(cog.control, "cargar_estado", return_value={"abiertas": True}), \
+             patch.object(cog.control, "mensaje_estado", return_value="estado"):
+            self.assertTrue(self._run(cog.manejar_orden(msg, self.bot, config={})))
+        msg.reply.assert_awaited_once_with("estado", mention_author=False)
+
     def test_admin_en_canal_de_anuncios_sin_mencion(self):
         msg = self._mensaje(contenido="cierren las postulaciones", mentions=[])
         msg.channel.id = cog.control.CANAL_ANUNCIOS_ENTREVISTAS_ID

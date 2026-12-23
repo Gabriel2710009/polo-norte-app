@@ -232,6 +232,12 @@ class TestActivacionYDerivacion(Base):
 
     def test_intencion_de_rechazo_y_blacklist(self):
         self.assertTrue(authors.es_orden_de_rechazo("Rechaza la postulación"))
+        self.assertTrue(authors.es_orden_de_rechazo("cerrá la postulación"))
+        self.assertTrue(authors.es_orden_de_rechazo("cerra la postulacion"))
+        self.assertTrue(authors.es_orden_de_rechazo("cerrar la entrevista"))
+        self.assertFalse(authors.es_orden_de_rechazo("cerrá el ticket"))
+        self.assertFalse(authors.es_orden_de_rechazo("no cierres la postulación"))
+        self.assertFalse(authors.es_orden_de_rechazo("¿cierro la postulación?"))
         self.assertFalse(authors.es_orden_de_rechazo("¿Lo rechazamos?"))
         self.assertTrue(authors.es_orden_de_blacklist("Ponelo en blacklist por scam"))
         self.assertFalse(authors.es_orden_de_blacklist("¿Lo pongo en blacklist?"))

@@ -59,6 +59,11 @@ _ORDEN_APROBAR = re.compile(
 _ORDEN_RECHAZAR = re.compile(
     r"\b(?:rechaz[aá]|rechazar|deneg[aá]|denegar)\b", re.IGNORECASE
 )
+_ORDEN_CERRAR_POSTULACION = re.compile(
+    r"\b(?:cerr[aá]|cerrar|cierr[aá]|cierren|finaliz[aá]|finalizar)\b"
+    r"[^\n]{0,40}\b(?:postulaci[oó]n|entrevista)\b",
+    re.IGNORECASE,
+)
 _ORDEN_BLACKLIST = re.compile(
     r"\bblacklist\b|\bblackliste[aá]\b", re.IGNORECASE
 )
@@ -69,8 +74,8 @@ _ORDEN_DESBLACKLIST = re.compile(
     re.IGNORECASE,
 )
 _NEGACION_ORDEN = re.compile(
-    r"\bno\s+(?:lo\s+|la\s+)?(?:aprueb|aprob|rechac|deneg|blacklist|"
-    r"saqu|sac|quit|remov|borr|limpi)",
+    r"\bno\s+(?:lo\s+|la\s+|le\s+)?(?:aprueb|aprob|rechac|deneg|blacklist|"
+    r"saqu|sac|quit|remov|borr|limpi|cerr|cierr|finalic)",
     re.IGNORECASE,
 )
 
@@ -92,8 +97,11 @@ def es_orden_de_aprobacion(texto):
 
 
 def es_orden_de_rechazo(texto):
-    """Un entrevistador ordena rechazar la postulación."""
-    return _es_orden(texto, _ORDEN_RECHAZAR)
+    """Un entrevistador ordena rechazar o cerrar la postulación."""
+    return (
+        _es_orden(texto, _ORDEN_RECHAZAR)
+        or _es_orden(texto, _ORDEN_CERRAR_POSTULACION)
+    )
 
 
 def es_orden_de_blacklist(texto):
