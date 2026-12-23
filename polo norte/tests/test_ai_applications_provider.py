@@ -29,7 +29,7 @@ ROUTED = dict(
     model_routing={
         "dificil": "nvidia/nemotron-3-ultra-550b-a55b",
         "media": "nvidia/nemotron-3.5-lightning-30b-a3b",
-        "facil": "nvidia/nemotron-3.5-bolt-e4b",
+        "facil": "nvidia/nemotron-3.5-lightning-30b-a3b",
     },
 )
 
@@ -243,6 +243,26 @@ class TestProveedor(unittest.TestCase):
             {"enable_thinking": True},
         )
 
+    def test_thinking_apagado_en_facil_y_media(self):
+        capturas = []
+
+        def urlopen(req, timeout=None):
+            capturas.append(json.loads(req.data.decode("utf-8")))
+            return _respuesta('{"reply": "ok"}')
+
+        config = dict(CONFIG, thinking_enabled=True)
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake"}, clear=False), \
+             patch("urllib.request.urlopen", side_effect=urlopen):
+            asyncio.run(provider.chat({"mensaje": "hola"}, config, "sys"))
+            asyncio.run(provider.continuar(
+                [{"role": "user", "content": "x"}], config
+            ))
+        self.assertEqual(len(capturas), 2)
+        for cuerpo in capturas:
+            self.assertEqual(
+                cuerpo["chat_template_kwargs"], {"enable_thinking": False}
+            )
+
 
     def test_fallback_prueba_modelos_en_orden(self):
         config = dict(
@@ -348,7 +368,7 @@ class TestProveedor(unittest.TestCase):
         )
         self.assertEqual(
             provider._modelo_para("facil", ROUTED),
-            "nvidia/nemotron-3.5-bolt-e4b",
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
         )
         # Sin ruta para esa dificultad cae al modelo principal.
         self.assertEqual(
@@ -388,7 +408,7 @@ class TestProveedor(unittest.TestCase):
         modelos = self._modelos_usados(
             lambda: asyncio.run(provider.chat({"mensaje": "hola"}, ROUTED, "sys"))
         )
-        self.assertEqual(modelos[-1], "nvidia/nemotron-3.5-bolt-e4b")
+        self.assertEqual(modelos[-1], "nvidia/nemotron-3.5-lightning-30b-a3b")
 
     def test_fallback_no_repite_modelo_enrutado(self):
         config = dict(
@@ -406,10 +426,10 @@ class TestProveedor(unittest.TestCase):
         with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake"}, clear=False), \
              patch("urllib.request.urlopen", side_effect=urlopen):
             asyncio.run(provider.chat({"mensaje": "hola"}, config, "sys"))
-        # Chat enruta a bolt: no se repite y sigue lightning.
+        # Chat enruta a lightning: no se repite y sigue el fallback.
         self.assertEqual(modelos, [
-            "nvidia/nemotron-3.5-bolt-e4b",
             "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "nvidia/nemotron-3.5-bolt-e4b",
         ])
 
     def test_chat_json_pasa_al_siguiente_modelo_si_el_contenido_es_invalido(self):
@@ -556,9 +576,18 @@ class TestErroresHttpYCooldown(unittest.TestCase):
         with patch.object(provider.time, "monotonic", return_value=101.0):
             self.assertEqual(provider._modelos(config), ["nuevo", "viejo"])
 
-    def test_si_todos_estan_en_cooldown_se_usan_igual(self):
+    def test_si_todos_estan_en_cooldown_falla_sin_llamar(self):
         provider._cooldown["unico"] = 1e18
-        self.assertEqual(provider._modelos({"model": "unico"}), ["unico"])
+        with self.assertRaises(provider.ProviderError) as ctx:
+            provider._modelos({"model": "unico"})
+        self.assertEqual(str(ctx.exception), "MODELOS_EN_COOLDOWN")
+
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake"}, clear=False), \
+             patch("urllib.request.urlopen",
+                   side_effect=AssertionError("HTTP")):
+            res = analyze_sync({"mensajes": "x"}, dict(CONFIG, model="unico"))
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["error"], "MODELOS_EN_COOLDOWN")
 
 
 if __name__ == "__main__":

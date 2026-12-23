@@ -25,7 +25,7 @@ _uso = {"dia": None, "llamadas": 0, "tokens": 0}
 _CODIGOS_REINTENTABLES = (408, 425, 429, 500, 502, 503, 504)
 
 # Un modelo que falla (timeout, 5xx, 400...) se saltea por unos minutos para
-# no pagar su timeout en cada llamada. Si todos están en cooldown se usan igual.
+# no pagar su timeout en cada llamada.
 COOLDOWN_SEGUNDOS = 300
 _cooldown: dict[str, float] = {}
 
@@ -111,7 +111,7 @@ def _modelos(config, dificultad="dificil"):
     """Modelo enrutado primero y luego los fallbacks, sin repetir.
 
     Los modelos en cooldown (fallaron recién) se saltean; si todos lo están,
-    se devuelve la cadena completa para no quedarse sin intentos.
+    se falla rápido sin pagar otro timeout contra cada uno.
     """
     principal = _modelo_para(dificultad, config)
     modelos = []
@@ -123,7 +123,9 @@ def _modelos(config, dificultad="dificil"):
     for modelo in modelos:
         if modelo not in vigentes:
             logger.warning("[AI] modelo_en_cooldown model=%s", modelo)
-    return vigentes or modelos
+    if not vigentes:
+        raise ProviderError("MODELOS_EN_COOLDOWN")
+    return vigentes
 
 
 async def _completar(cuerpo, config, dificultad="dificil", validar=None):
@@ -140,6 +142,10 @@ async def _completar(cuerpo, config, dificultad="dificil", validar=None):
     }
     intentos = max(0, int(config.get("max_retries", 2)))
     timeout = float(config.get("request_timeout_seconds", 20))
+    # El razonamiento previo solo vale en la ruta dificil; en facil/media
+    # duplica la latencia y suele volcar el timeout.
+    if dificultad != "dificil":
+        cuerpo["chat_template_kwargs"] = {"enable_thinking": False}
     ultimo = None
     modelos = _modelos(config, dificultad)
     for indice, modelo in enumerate(modelos):

@@ -17,17 +17,20 @@ class TestDefaults(unittest.TestCase):
         self.assertEqual(c["mode"], "live")
         self.assertEqual(c["model"], "nvidia/nemotron-3-ultra-550b-a55b")
         self.assertEqual(c["fallback_models"], [
-            "nvidia/nemotron-3.5-bolt-e4b",
             "nvidia/nemotron-3.5-lightning-30b-a3b",
         ])
         self.assertEqual(c["model_routing"], {
             "dificil": "nvidia/nemotron-3-ultra-550b-a55b",
             "media": "nvidia/nemotron-3.5-lightning-30b-a3b",
-            "facil": "nvidia/nemotron-3.5-bolt-e4b",
+            "facil": "nvidia/nemotron-3.5-lightning-30b-a3b",
         })
+        # bolt-e4b no respondía nunca en NIM: ningún rol lo puede nombrar.
+        modelos = list(c["model_routing"].values()) + list(c["fallback_models"])
+        self.assertFalse(any("bolt" in m for m in modelos))
         self.assertTrue(c["thinking_enabled"])
         self.assertEqual(c["max_output_tokens"], 2000)
-        self.assertEqual(c["max_retries"], 4)
+        self.assertEqual(c["request_timeout_seconds"], 60)
+        self.assertEqual(c["max_retries"], 1)
         self.assertEqual(c["provider_failure_limit"], 3)
         self.assertTrue(c["typing_enabled"])
         self.assertEqual(c["role_temporal_id"], 1352785931131813930)
@@ -52,6 +55,23 @@ class TestCarga(unittest.TestCase):
         self.assertEqual(c["mode"], "live")
         self.assertEqual(c["max_clarifications"], 5)
         self.assertEqual(c["supervisor_channel_id"], 1414583118198870026)
+
+    def test_claves_de_proveedor_ignoran_la_config_guardada(self):
+        guardada = {
+            "enabled": False,
+            "request_timeout_seconds": 20,
+            "max_retries": 4,
+            "fallback_models": ["nvidia/nemotron-3.5-bolt-e4b"],
+            "model_routing": {"facil": "nvidia/nemotron-3.5-bolt-e4b"},
+        }
+        with patch.object(config_db, "cargar_ai_applications", return_value=guardada):
+            c = config_manager.load_ai_applications_config()
+        self.assertFalse(c["enabled"])  # lo no-proveedor sí viene de DB
+        d = config_manager.DEFAULT_AI_APPLICATIONS_CONFIG
+        self.assertEqual(c["request_timeout_seconds"], d["request_timeout_seconds"])
+        self.assertEqual(c["max_retries"], d["max_retries"])
+        self.assertEqual(c["fallback_models"], d["fallback_models"])
+        self.assertEqual(c["model_routing"], d["model_routing"])
 
     def test_guarda_incluye_todas_las_claves(self):
         with patch.object(config_db, "guardar_ai_applications") as guardar:

@@ -160,17 +160,17 @@ DEFAULT_AI_APPLICATIONS_CONFIG = {
     "model_routing": {
         "dificil": "nvidia/nemotron-3-ultra-550b-a55b",
         "media": "nvidia/nemotron-3.5-lightning-30b-a3b",
-        "facil": "nvidia/nemotron-3.5-bolt-e4b",
+        "facil": "nvidia/nemotron-3.5-lightning-30b-a3b",
     },
     # Si el modelo principal falla (timeout, 5xx, etc.) se prueba en orden.
+    # bolt-e4b no respondía nunca en NIM (timeout incluso a 120 s): fuera.
     "fallback_models": [
-        "nvidia/nemotron-3.5-bolt-e4b",
         "nvidia/nemotron-3.5-lightning-30b-a3b",
     ],
     "nvidia_endpoint": "https://integrate.api.nvidia.com/v1",
     "prompt_version": "ai-apps-chat-v1",
-    "request_timeout_seconds": 20,
-    "max_retries": 4,
+    "request_timeout_seconds": 60,
+    "max_retries": 1,
     "provider_failure_limit": 3,
     "typing_enabled": True,
     "tools_enabled": True,
@@ -202,12 +202,27 @@ DEFAULT_AI_APPLICATIONS_CONFIG = {
 }
 
 
+# Claves de proveedor: mandan los defaults del código. La config guardada en DB
+# puede traer valores viejos (p.ej. modelos muertos) y ningún comando las edita.
+_CLAVES_PROVEEDOR_FIJAS = (
+    "model", "model_routing", "fallback_models", "nvidia_endpoint",
+    "request_timeout_seconds", "max_retries", "thinking_enabled",
+)
+
+
 def load_ai_applications_config() -> dict:
     """Carga la config de AI Applications completando claves ausentes."""
     config = dict(DEFAULT_AI_APPLICATIONS_CONFIG)
     guardada = config_db.cargar_ai_applications(datos=config)
     if guardada:
         config.update(guardada)
+        for clave in _CLAVES_PROVEEDOR_FIJAS:
+            valor = DEFAULT_AI_APPLICATIONS_CONFIG[clave]
+            if isinstance(valor, dict):
+                valor = dict(valor)
+            elif isinstance(valor, list):
+                valor = list(valor)
+            config[clave] = valor
     return config
 
 
