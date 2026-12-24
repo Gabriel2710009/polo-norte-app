@@ -15,20 +15,22 @@ class TestDefaults(unittest.TestCase):
         c = config_manager.DEFAULT_AI_APPLICATIONS_CONFIG
         self.assertTrue(c["enabled"])
         self.assertEqual(c["mode"], "live")
-        self.assertEqual(c["model"], "nvidia/nemotron-3-ultra-550b-a55b")
+        self.assertEqual(c["model"], "nvidia/nemotron-3.5-lightning-30b-a3b")
         self.assertEqual(c["fallback_models"], [
             "nvidia/nemotron-3.5-lightning-30b-a3b",
             "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
             "poolside/laguna-xs-2.1",
         ])
         self.assertEqual(c["model_routing"], {
-            "dificil": "nvidia/nemotron-3-ultra-550b-a55b",
+            "dificil": "nvidia/nemotron-3.5-lightning-30b-a3b",
             "media": "nvidia/nemotron-3.5-lightning-30b-a3b",
             "facil": "nvidia/nemotron-3.5-lightning-30b-a3b",
         })
-        # bolt-e4b no respondía nunca en NIM: ningún rol lo puede nombrar.
-        modelos = list(c["model_routing"].values()) + list(c["fallback_models"])
+        # bolt-e4b no respondía nunca en NIM y ultra da 404 en la cuenta:
+        # ningún rol los puede nombrar.
+        modelos = [c["model"]] + list(c["model_routing"].values()) + list(c["fallback_models"])
         self.assertFalse(any("bolt" in m for m in modelos))
+        self.assertFalse(any("ultra" in m for m in modelos))
         self.assertTrue(c["thinking_enabled"])
         self.assertEqual(c["max_output_tokens"], 2000)
         self.assertEqual(c["request_timeout_seconds"], 60)

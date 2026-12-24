@@ -155,10 +155,11 @@ DEFAULT_AI_APPLICATIONS_CONFIG = {
     # Proveedor y modelo acordados. La API key se lee de NVIDIA_API_KEY,
     # nunca se guarda en esta configuración.
     "provider": "nvidia",
-    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
     # Enrutador por dificultad de tarea: análisis completo, seguimiento y chat.
+    # Ultra da 404 en esta cuenta: ninguna ruta lo nombra.
     "model_routing": {
-        "dificil": "nvidia/nemotron-3-ultra-550b-a55b",
+        "dificil": "nvidia/nemotron-3.5-lightning-30b-a3b",
         "media": "nvidia/nemotron-3.5-lightning-30b-a3b",
         "facil": "nvidia/nemotron-3.5-lightning-30b-a3b",
     },
