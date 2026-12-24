@@ -530,9 +530,11 @@ async def procesar(application_id, config, bot=None, channel=None):
         if pedir_plantilla:
             texto_reply = conversation.PLANTILLA
         elif not texto_reply:
+            # Sin pregunta de estado concreta no se anuncia el estado: un
+            # mensaje casual no debe recibir la respuesta de aprobación.
             texto_reply = conversation.fallback_reply(
                 ultimo, config, interlocutor=interlocutor, contexto=contexto
-            ) or conversation.respuesta_estado(contexto)
+            )
         # La etapa aprobada es un hecho del backend: no se vuelve a pedir la
         # aprobación ni se promete asignar rol/renombrar. Si preguntan por el
         # siguiente paso, se indica el canal real de solicitud de entrevista.

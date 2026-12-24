@@ -804,6 +804,18 @@ class TestPipeline(Base):
         ))
         self.assertEqual(self.aprobacion.await_count, 0)
 
+    def test_mensaje_casual_en_derivado_no_recibe_el_estado(self):
+        # Un comentario sin pregunta (p.ej. un cumpleaños) no debe recibir la
+        # respuesta de estado/aprobación aunque la etapa escrita esté aprobada.
+        self.app["state"] = "HUMAN_REVIEW"
+        self.app["verdict"] = "APPROVED"
+        self.app["stage"] = "ESCRITO_APROBADO"
+        self.eventos = [self._evento("otro dia que estoy celebrando mi cumple")]
+        res = self._run(pipeline.procesar(1, CONFIG))
+        self.assertTrue(res["solo_conversacion"])
+        mensajes = [a for a in self.acciones if a["type"] == "SEND_TICKET_MESSAGE"]
+        self.assertEqual(mensajes, [])
+
     def test_ticket_ya_bloqueado_no_se_procesa(self):
         self.app["state"] = "BLOQUEADO"
         res = self._run(pipeline.procesar(1, CONFIG))

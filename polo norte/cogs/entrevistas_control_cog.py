@@ -61,6 +61,15 @@ def es_ticket_de_postulacion(message) -> bool:
     return bool(categoria) and getattr(canal, "category_id", None) == categoria
 
 
+def _menciona_en_contenido(message, bot_user) -> bool:
+    """El bot aparece escrito en el texto, no solo como ping de respuesta."""
+    user_id = getattr(bot_user, "id", None)
+    if user_id is None:
+        return False
+    contenido = getattr(message, "content", "") or ""
+    return f"<@{user_id}>" in contenido or f"<@!{user_id}>" in contenido
+
+
 def menciona_al_bot(message, bot_user) -> bool:
     user_id = getattr(bot_user, "id", None)
     if user_id is None:
@@ -68,8 +77,7 @@ def menciona_al_bot(message, bot_user) -> bool:
     for usuario in getattr(message, "mentions", None) or []:
         if getattr(usuario, "id", None) == user_id:
             return True
-    contenido = getattr(message, "content", "") or ""
-    return f"<@{user_id}>" in contenido or f"<@!{user_id}>" in contenido
+    return _menciona_en_contenido(message, bot_user)
 
 
 def es_administrador(member) -> bool:
@@ -144,18 +152,19 @@ async def manejar_orden(message, bot, config: dict | None = None) -> bool:
             getattr(autor, "id", None),
         )
         return False
-    mencionado = menciona_al_bot(message, getattr(bot, "user", None))
+    bot_user = getattr(bot, "user", None)
+    mencionado = menciona_al_bot(message, bot_user)
     en_anuncios = (
         getattr(getattr(message, "channel", None), "id", None)
         == control.CANAL_ANUNCIOS_ENTREVISTAS_ID
     )
-    if not mencionado and not en_anuncios:
+    # El ping que Discord agrega al responder un mensaje del bot no es una
+    # orden dirigida al bot: sin mención escrita en el texto se exige que el
+    # mensaje hable del tema (en anuncios, o como respuesta a un mensaje).
+    explicita = _menciona_en_contenido(message, bot_user)
+    tema = bool(_TEMA_RE.search(getattr(message, "content", "") or ""))
+    if not explicita and not (tema and (mencionado or en_anuncios)):
         return False
-    if en_anuncios and not mencionado:
-        # En el canal de anuncios alcanza con que un admin hable del tema:
-        # no hace falta que se acuerde de mencionar al bot.
-        if not _TEMA_RE.search(getattr(message, "content", "") or ""):
-            return False
     if not es_administrador(autor):
         logger.info(
             "Orden de entrevistas ignorada (sin Administrador): autor=%s",

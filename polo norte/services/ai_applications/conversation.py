@@ -33,7 +33,10 @@ _REQUISITOS = re.compile(
     r"requisito|edad m[ií]nima|cu[aá]ntas horas|antiguedad|roleplay|equipo",
     re.IGNORECASE,
 )
-_ESTADO = re.compile(r"estado|cu[aá]ndo|cu[aá]nto tarda|novedades", re.IGNORECASE)
+_ESTADO = re.compile(
+    r"estado|cu[aá]ndo|cu[aá]nto tarda|novedades|aprobad[oa]|aprobaci[oó]n",
+    re.IGNORECASE,
+)
 _IDENTIDAD = re.compile(
     r"qui[eé]n eres|qui[eé]n sos|qu[eé] eres|tu nombre|who are you|cómo te llamas",
     re.IGNORECASE,

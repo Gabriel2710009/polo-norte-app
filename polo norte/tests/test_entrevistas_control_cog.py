@@ -94,6 +94,28 @@ class TestManejarOrden(Base):
             self._mensaje(contenido="hola", mentions=[]), self.bot, config={}
         )))
 
+    def test_ping_de_respuesta_sin_tema_se_ignora(self):
+        # Responder un mensaje del bot pinguea al bot, pero charlar con otra
+        # persona no es darle una orden: no se interpreta ni se responde.
+        msg = self._mensaje(contenido="Y quien es ese",
+                            mentions=[self.bot.user])
+        with patch.object(cog.control_ia, "interpretar",
+                          AsyncMock()) as interpretar:
+            atendido = self._run(cog.manejar_orden(msg, self.bot, config={}))
+        self.assertFalse(atendido)
+        interpretar.assert_not_called()
+        msg.reply.assert_not_awaited()
+
+    def test_respuesta_con_tema_sin_mencion_escrita_se_atiende(self):
+        msg = self._mensaje(contenido="cerrá las entrevistas",
+                            mentions=[self.bot.user])
+        with self._con_ia({"accion": "consultar"}), \
+             patch.object(cog.control, "cargar_estado",
+                          return_value={"abiertas": True}), \
+             patch.object(cog.control, "mensaje_estado", return_value="estado"):
+            self.assertTrue(self._run(cog.manejar_orden(msg, self.bot, config={})))
+        msg.reply.assert_awaited_once_with("estado", mention_author=False)
+
     def test_ignora_no_administrador(self):
         msg = self._mensaje(autor=self._autor(admin=False))
         self.assertFalse(self._run(cog.manejar_orden(msg, self.bot, config={})))
