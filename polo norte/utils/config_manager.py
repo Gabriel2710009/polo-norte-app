@@ -164,8 +164,11 @@ DEFAULT_AI_APPLICATIONS_CONFIG = {
     },
     # Si el modelo principal falla (timeout, 5xx, etc.) se prueba en orden.
     # bolt-e4b no respondía nunca en NIM (timeout incluso a 120 s): fuera.
+    # nano-omni y laguna probados en la cuenta (JSON/tools OK, <12 s).
     "fallback_models": [
         "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+        "poolside/laguna-xs-2.1",
     ],
     "nvidia_endpoint": "https://integrate.api.nvidia.com/v1",
     "prompt_version": "ai-apps-chat-v1",
