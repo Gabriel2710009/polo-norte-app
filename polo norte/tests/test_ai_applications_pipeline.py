@@ -201,6 +201,16 @@ class TestPipeline(Base):
         self.assertEqual(res["verdict"], "HUMAN_REVIEW")
         self.assertEqual(self.preguntas, [])
 
+    def test_tras_tres_rondas_con_limite_mayor_sigue_preguntando(self):
+        # Regresión 2026-12-26: con limite=8, la cuarta ronda pide lo que
+        # falta en vez de derivar (antes el cupo quedaba en 0 y derivaba).
+        self.app["clarification_attempts"] = 3
+        self.eventos = [self._evento("Edad OOC: 20\nNombre IC: Ana")]
+        res = self._run(pipeline.procesar(1, dict(CONFIG, max_clarifications=8)))
+        self.assertNotEqual(res["verdict"], "HUMAN_REVIEW")
+        self.assertTrue(self.preguntas)
+        self.assertEqual(self.app.get("clarification_attempts"), 4)
+
     def _fallo_de_proveedor(self):
         return patch.object(
             pipeline.provider, "analyze", new_callable=AsyncMock,
@@ -756,7 +766,7 @@ class TestPipeline(Base):
         self.assertNotIn("ESCALATION", propositos)
         self.assertEqual(self.app.get("clarification_attempts", 0), 0)
 
-    def test_solicitud_de_plantilla_entrega_texto_exacto(self):
+    def test_solicitud_de_plantilla_entrega_texto_con_instruccion(self):
         config = dict(CONFIG, mode="live", analysis_enabled=True)
         self.eventos = [self._evento("¿me pasas la plantilla?")]
         with patch.object(pipeline.provider, "disponible", return_value=True), \
@@ -767,12 +777,30 @@ class TestPipeline(Base):
         mensajes = [a for a in self.acciones if a["type"] == "SEND_TICKET_MESSAGE"]
         propositos = [a["clave"].split(":")[3] for a in mensajes]
         self.assertEqual(len(mensajes), 1)
-        self.assertEqual(mensajes[0]["payload"], conversation.PLANTILLA)
+        self.assertEqual(
+            mensajes[0]["payload"], conversation.PLANTILLA_CON_INSTRUCCION
+        )
         self.assertEqual(propositos, ["REPLY"])
         self.assertNotIn("QUESTIONS", res.get("mensajes", {}))
         self.assertEqual(res.get("preguntas", []), [])
         self.assertEqual(self.preguntas, [])
         self.assertEqual(self.app.get("clarification_attempts", 0), 0)
+
+    def test_intencion_de_postular_entrega_plantilla_con_instruccion(self):
+        # "hola buenas / para trabajar en la armeria": sin pedir la palabra
+        # "plantilla", el bot entrega la plantilla con la instrucción.
+        config = dict(CONFIG, mode="live", analysis_enabled=True)
+        self.eventos = [self._evento("hola buenas\npara trabajar en la armeria")]
+        with patch.object(pipeline.provider, "disponible", return_value=True), \
+             patch.object(pipeline.provider, "analyze", new_callable=AsyncMock,
+                          side_effect=AssertionError("NO_LLAMAR_MODELO")) as analizar:
+            self._run(pipeline.procesar(1, config))
+        analizar.assert_not_awaited()
+        mensajes = [a for a in self.acciones if a["type"] == "SEND_TICKET_MESSAGE"]
+        self.assertEqual(len(mensajes), 1)
+        self.assertEqual(
+            mensajes[0]["payload"], conversation.PLANTILLA_CON_INSTRUCCION
+        )
 
     def test_fallos_repetidos_del_proveedor_derivan(self):
         config = dict(CONFIG, mode="live", analysis_enabled=True,

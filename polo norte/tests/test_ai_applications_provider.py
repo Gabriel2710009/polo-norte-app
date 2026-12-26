@@ -107,6 +107,41 @@ class TestProveedor(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertIn("SCHEMA_INVALIDO", res["error"])
 
+    def test_contenido_invalido_pasa_al_modelo_fallback(self):
+        # Regresión 2026-12-26: el primer modelo responde 200 con basura y
+        # el análisis debe probar el siguiente, no rendirse en el parseo.
+        datos = {"fields": {k: {"value": None, "evidence": None}
+                            for k in extraction.CAMPOS},
+                 "issues": [], "questions": [],
+                 "security_flags": {"injection": False, "insult": False}}
+        config = dict(
+            CONFIG, model="modelo-uno", fallback_models=["modelo-dos"],
+        )
+        modelos_pedidos = []
+
+        def urlopen(req, timeout=None):
+            modelos_pedidos.append(json.loads(req.data.decode())["model"])
+            if len(modelos_pedidos) == 1:
+                return _respuesta("{esto no es json valido")
+            return _respuesta(json.dumps(datos))
+
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake-key"}, clear=False), \
+             patch("urllib.request.urlopen", side_effect=urlopen):
+            res = analyze_sync({"mensajes": "x"}, config)
+        self.assertTrue(res["ok"], res["error"])
+        self.assertEqual(modelos_pedidos, ["modelo-uno", "modelo-dos"])
+
+    def test_contenido_sin_json_en_todos_los_modelos_falla(self):
+        config = dict(
+            CONFIG, model="modelo-uno", fallback_models=["modelo-dos"],
+        )
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake-key"}, clear=False), \
+             patch("urllib.request.urlopen",
+                   return_value=_respuesta("sin json de nuevo")):
+            res = analyze_sync({"mensajes": "x"}, config)
+        self.assertFalse(res["ok"])
+        self.assertIn("RESPUESTA_SIN_JSON", res["error"])
+
     def test_error_de_red_devuelve_fallback(self):
         with patch.dict(os.environ, {"NVIDIA_API_KEY": "fake-key"}, clear=False), \
              patch("urllib.request.urlopen", side_effect=Exception("sin red")), \

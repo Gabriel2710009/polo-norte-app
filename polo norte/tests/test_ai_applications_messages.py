@@ -101,6 +101,9 @@ class TestComposicion(Base):
 
     def test_resultado_y_derivacion(self):
         self.assertIn("Postulación escrita aprobada", messages.compose_result())
+        self.assertIn(
+            "Quedás listo para la fase de entrevista", messages.compose_result()
+        )
         self.assertIn("derivada", messages.compose_escalation())
         self.assertNotIn("rechazad", messages.compose_escalation().lower())
 

@@ -424,6 +424,36 @@ class TestActivacionYDerivacion(Base):
             self._procesar(mensaje, es_staff=True)
         aprobar.assert_awaited_once()
 
+    def test_staff_pregunta_que_falta_sin_modelo_y_en_tercera_persona(self):
+        # Regresión 2026-12-26: el staff recibía la lista como postulante
+        # y con campos ya cargados contados como faltantes.
+        observer._config = dict(observer._config, analysis_enabled=True)
+        mensaje = self._mensaje(
+            self._autor(444, manage_roles=True), mencion=True,
+            contenido="¿qué le falta?",
+        )
+        campos = {
+            "edad_ooc": {"normalized_value": "17"},
+            "cualidades": {"normalized_value": "activo y paciente"},
+            "mafia_banda": {"normalized_value": "no"},
+            "tiempo_servidor": {"normalized_value": "365"},
+        }
+        chat = AsyncMock(return_value={
+            "ok": True, "reply": "te falta todo", "error": None, "data": {},
+        })
+        with patch.object(observer.provider, "disponible", return_value=True), \
+             patch.object(observer.provider, "chat", new=chat), \
+             patch.object(observer.ai_applications_db, "obtener_campos",
+                          return_value=campos):
+            self._procesar(mensaje, es_staff=True)
+        chat.assert_not_awaited()
+        self.assertEqual(len(self.respuestas), 1)
+        texto = self.respuestas[0]["texto"]
+        self.assertIn("al postulante le falta", texto)
+        self.assertIn("nombre IC", texto)
+        self.assertNotIn("Te falta", texto)
+        self.assertNotIn("edad fuera de personaje", texto)
+
     def test_orden_de_renombrar_canal_se_ejecuta(self):
         mensaje, chat = self._chat(
             "cambiale el nombre a Test Closed", "ninguna",

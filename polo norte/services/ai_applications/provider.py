@@ -249,7 +249,9 @@ async def analyze(payload, config, system_prompt=None, tools=None):
         if tools:
             cuerpo["tools"] = tools
             cuerpo["tool_choice"] = "auto"
-        mensaje, _ = await _completar(cuerpo, config, dificultad="dificil")
+        mensaje, _ = await _completar(
+            cuerpo, config, dificultad="dificil", validar=_validar_analisis,
+        )
 
         nativos = mensaje.get("tool_calls") or []
         if nativos:
@@ -276,6 +278,23 @@ def _validar_json_mensaje(mensaje):
     data = _extraer_json(_normalizar_contenido(mensaje))
     if not isinstance(data, dict):
         raise ProviderError("JSON_NO_OBJETO")
+    return data
+
+
+def _validar_analisis(mensaje):
+    """Contenido válido para el análisis completo, o se prueba el fallback.
+
+    Sin esto, una respuesta 200 con basura (JSON inválido o sin `fields`)
+    cortaba en `analyze` sin probar los modelos siguientes: el fallback
+    determinista era el único camino ante un modelo que respondía mal.
+    Las tool_calls nativas no traen JSON de contenido: pasan tal cual.
+    """
+    if mensaje.get("tool_calls"):
+        return None
+    data = _validar_json_mensaje(mensaje)
+    valido, error = validar_resultado(data)
+    if not valido:
+        raise ProviderError(f"SCHEMA_INVALIDO: {error}")
     return data
 
 

@@ -161,6 +161,7 @@ def compose_result(config=None, guild_id=0):
     enlaces += [f"• Normativas: {base}/{canal}" for canal in normativas]
     return (
         "✅ **Postulación escrita aprobada.**\n"
+        "Quedás listo para la fase de entrevista.\n"
         "Estudiá las normativas y solicitá entrevista en un plazo de **48 horas** "
         "etiquetando al rol de entrevistador en tu canal correspondiente:\n"
         + "\n".join(enlaces)

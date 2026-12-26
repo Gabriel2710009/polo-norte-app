@@ -178,7 +178,7 @@ class TestRespuestasVinculadas(Base):
 
 class TestPlantillaEnMencion(unittest.TestCase):
 
-    def test_plantilla_exacta_sin_proveedor_ni_texto_extra(self):
+    def test_plantilla_con_instruccion_sin_proveedor(self):
         loop = asyncio.new_event_loop()
         mensaje = Mock(content="¿me pasas la plantilla?", id=100,
                        channel=Mock(), author=None)
@@ -198,7 +198,9 @@ class TestPlantillaEnMencion(unittest.TestCase):
             loop.close()
         self.assertEqual(resultado, {"status": "SIMULADO"})
         chat.assert_not_awaited()
-        self.assertEqual(enviar.call_args.args[3], conversation.PLANTILLA)
+        self.assertEqual(
+            enviar.call_args.args[3], conversation.PLANTILLA_CON_INSTRUCCION
+        )
         self.assertEqual(len(enviar.call_args.args), 5)
         self.assertEqual(enviar.call_args.args[4], "ANSWER")
 

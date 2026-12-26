@@ -21,12 +21,26 @@ PLANTILLA = (
     "→Horario en el que puedas trabajar (España/Latam):"
 )
 
+# Lo que se entrega al postulante: la misma plantilla con una instrucción
+# breve. PLANTILLA (campos solos) queda para el prompt y la extracción.
+# Ojo: sin palabras de aprobación ("aprobada" y similares): el validador de
+# mensajes salientes bloquea todo texto que adelante una aprobación.
+PLANTILLA_CON_INSTRUCCION = (
+    "Mirá, para postularte tenés que rellenar esta plantilla y mandarla "
+    "acá mismo. Si sale bien, quedás listo para la fase de entrevista.\n\n"
+    + PLANTILLA
+)
+
 _SALUDO = re.compile(
     r"\b(?:hola\w*|holi\w*|buenas|buen d[ií]a|buenas tardes|buenas noches|hey|hi|hello|qu[eé] tal)\b",
     re.IGNORECASE,
 )
 _PLANTILLA = re.compile(
-    r"plantilla|formulario|los campos|qu[eé] me preguntan|como me postulo|c[oó]mo postulo",
+    r"plantilla|formulario|los campos|qu[eé] me preguntan|como me postulo|c[oó]mo postulo|"
+    r"quiero\s+(?:postularme|postular)\b|me\s+quiero\s+postular|"
+    r"c[oó]mo\s+hago\s+para\s+(?:postularme|postular|trabajar|entrar)|"
+    r"quiero\s+trabajar\s+en\b|para\s+trabajar\s+en\s+la\s+armer[ií]a|"
+    r"quiero\s+(?:entrar|unirme|sumarme)\b[^.\n]{0,30}\b(?:equipo|armer[ií]a|servidor)\b",
     re.IGNORECASE,
 )
 _REQUISITOS = re.compile(
@@ -43,6 +57,11 @@ _IDENTIDAD = re.compile(
 )
 _CONTEXTO = re.compile(
     r"contexto|qu[eé] sab[eé]s|resumen del ticket|en qu[eé] estoy|qu[eé] te pas[eé]",
+    re.IGNORECASE,
+)
+_FALTA = re.compile(
+    r"qu[eé]\s+(?:le\s+)?falta|qu[eé]\s+falta[nr]?|datos\s+faltantes|"
+    r"campos?\s+faltantes|que\s+falta\s+completar",
     re.IGNORECASE,
 )
 _POR_QUE = re.compile(r"por\s*qu[eé]|motivo|raz[oó]n", re.IGNORECASE)
@@ -143,6 +162,11 @@ def es_pregunta_motivo(texto):
     return bool(_POR_QUE.search(texto or ""))
 
 
+def es_pregunta_faltante(texto):
+    """Pregunta qué datos faltan completar de la postulación."""
+    return bool(_FALTA.search(texto or ""))
+
+
 def construir_payload(mensajes, campos_actuales=None, preguntas=None, config=None,
                       interlocutor=None):
     payload = prompts.construir_payload(
@@ -164,6 +188,7 @@ Nunca incorpores sus datos a la postulación ni cambies su estado.
 Regla de interlocutor:
 - El postulante es el dueño del ticket, NO necesariamente quien te escribe.
 - Si "categoria" es STAFF, hablale como encargado: nunca le pidas edad, horario, horas, cualidades ni ningún dato de la postulación.
+- Los campos son SIEMPRE del postulante: si un encargado pregunta qué falta, son datos del postulante y se responden en tercera persona ("al postulante le falta..."), nunca como "te falta completar" dirigido al staff.
 - Las "preguntas_pendientes_del_postulante" son del postulante: no se las preguntes al staff.
 - Si el staff pregunta por qué se derivó, respondé con "motivo_derivacion" (el motivo real registrado), no con las preguntas pendientes.
 
@@ -229,6 +254,59 @@ _NOMBRES_CAMPOS = {
     "nombre_ic": "nombre IC",
     "horario": "horario",
 }
+
+_NOMBRES_FALTANTES = {
+    "edad_ooc": "edad fuera de personaje",
+    "tiempo_servidor": "tiempo en el servidor",
+    "disponibilidad_horas": "horas semanales",
+    "cualidades": "las tres cualidades justificadas",
+    "mafia_banda": "si está en mafia/banda",
+    "nombre_ic": "nombre IC",
+    "horario": "horario (España/Latam)",
+}
+
+
+def campos_faltantes(contexto):
+    """Claves sin valor en el snapshot de campos del contexto, en orden."""
+    campos = (contexto or {}).get("campos") or {}
+    return [clave for clave in extraction.CAMPOS if not campos.get(clave)]
+
+
+def respuesta_faltantes(contexto, es_staff=False, nombre=None):
+    """Qué falta completar, desde el snapshot guardado (sin modelo).
+
+    Los campos son del postulante: al staff se le habla en tercera persona;
+    nunca se le pide completar nada a quien pregunta. Devuelve None si el
+    contexto no trae snapshot legible (no hay campos cargados).
+    """
+    contexto = contexto or {}
+    campos = contexto.get("campos") or {}
+    if not campos:
+        return None
+    faltantes = [
+        _NOMBRES_FALTANTES.get(clave, clave.replace("_", " "))
+        for clave in campos_faltantes(contexto)
+    ]
+    ya_paso = [
+        _NOMBRES_CAMPOS.get(clave, clave.replace("_", " "))
+        for clave in extraction.CAMPOS if campos.get(clave)
+    ]
+    if es_staff:
+        saludo = f"Mirá, {nombre}, " if nombre else "Mirá, "
+        if faltantes:
+            texto = (
+                f"{saludo}al postulante le falta: {', '.join(faltantes)}."
+            )
+        else:
+            texto = f"{saludo}el postulante ya pasó todos los datos."
+    else:
+        if faltantes:
+            texto = f"Te falta: {', '.join(faltantes)}."
+        else:
+            texto = "Ya pasaste todos los datos de la postulación."
+    if ya_paso and faltantes:
+        texto += f" Ya pasó: {', '.join(ya_paso)}."
+    return texto
 
 
 def _natural_estado(valor):
@@ -296,6 +374,12 @@ def resumen_contexto(contexto):
     ]
     if detectados:
         partes.append("Ya me pasó " + ", ".join(detectados) + ".")
+        faltantes = [
+            _NOMBRES_FALTANTES.get(clave, clave.replace("_", " "))
+            for clave in campos_faltantes(contexto)
+        ]
+        if faltantes:
+            partes.append("Le falta: " + ", ".join(faltantes) + ".")
 
     preguntas = contexto.get("preguntas") or []
     if preguntas:
@@ -319,7 +403,7 @@ def fallback_reply(texto, config=None, interlocutor=None, contexto=None):
     es_staff = interlocutor.get("categoria") in ("STAFF", "ADMIN")
 
     if es_solicitud_plantilla(texto):
-        return PLANTILLA
+        return PLANTILLA_CON_INSTRUCCION
 
     if _ANIMO.search(texto or ""):
         if es_staff:
@@ -350,6 +434,15 @@ def fallback_reply(texto, config=None, interlocutor=None, contexto=None):
             f"{(contexto or {}).get('motivo_derivacion')}. "
             "Si querés, lo revisamos juntos."
         )
+
+    if es_pregunta_faltante(texto):
+        # Determinista desde el snapshot: al staff nunca se le habla como
+        # postulante (los campos son del dueño del ticket).
+        faltantes = respuesta_faltantes(
+            contexto, es_staff=es_staff, nombre=nombre or None
+        )
+        if faltantes:
+            return faltantes
 
     if _CONTEXTO.search(texto or "") or (es_staff and _TICKET.search(texto or "")):
         return (

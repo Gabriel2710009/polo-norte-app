@@ -1350,9 +1350,15 @@ async def _responder_mencion(app, message):
     texto = None
     pedir_plantilla = conversation.es_solicitud_plantilla(contenido)
     motivo = contexto.get("motivo_derivacion")
+    es_postulante = (
+        autor is not None
+        and str(getattr(autor, "id", "") or "")
+        == str(app.get("user_id") or "")
+        and bool(app.get("user_id"))
+    )
     if pedir_plantilla:
-        # La plantilla no necesita proveedor y debe salir sin introducción.
-        texto = conversation.PLANTILLA
+        # La plantilla no necesita proveedor: sale directo, con instrucción.
+        texto = conversation.PLANTILLA_CON_INSTRUCCION
     elif staff and motivo and conversation.es_pregunta_motivo(contenido):
         # "¿Por qué derivó?" se responde con el motivo real registrado,
         # nunca con las preguntas pendientes del postulante.
@@ -1360,6 +1366,12 @@ async def _responder_mencion(app, message):
             contenido, _config,
             interlocutor={"nombre": nombre, "categoria": "STAFF"},
             contexto=contexto,
+        )
+    elif conversation.es_pregunta_faltante(contenido) and (staff or es_postulante):
+        # "¿Qué le falta?": sale del snapshot de campos, sin modelo. Al staff
+        # se le responde en tercera persona (los datos son del postulante).
+        texto = conversation.respuesta_faltantes(
+            contexto, es_staff=staff, nombre=nombre
         )
     elif _config.get("analysis_enabled", False) and provider.disponible(_config):
         payload_chat = {

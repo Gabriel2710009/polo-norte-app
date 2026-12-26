@@ -528,7 +528,7 @@ async def procesar(application_id, config, bot=None, channel=None):
         }
         texto_reply = resultado.get("reply")
         if pedir_plantilla:
-            texto_reply = conversation.PLANTILLA
+            texto_reply = conversation.PLANTILLA_CON_INSTRUCCION
         elif not texto_reply:
             # Sin pregunta de estado concreta no se anuncia el estado: un
             # mensaje casual no debe recibir la respuesta de aprobación.
@@ -617,8 +617,12 @@ async def procesar(application_id, config, bot=None, channel=None):
     salientes = {}
 
     intentos = int(app.get("clarification_attempts") or 0)
-    limite = int(config.get("max_clarifications", 3))
-    cupo = max(0, limite - intentos)
+    limite = int(config.get("max_clarifications", 8))
+    # Tope de preguntas por mensaje, separado del total de rondas: antes era
+    # el mismo número (3), así que al tercer mensaje el cupo quedaba en 0 y
+    # el ticket derivaba aunque faltaran campos nunca preguntados.
+    por_ronda = int(config.get("max_questions_per_round", 3))
+    cupo = max(0, min(por_ronda, limite - intentos))
     preguntas_ia = _nuevas_preguntas(
         {"questions": _preguntas_modelo(resultado)}, preguntas_previas
     )
@@ -632,12 +636,12 @@ async def procesar(application_id, config, bot=None, channel=None):
     reply_texto = None
     if res["verdict"] not in ("APPROVED", "HUMAN_REVIEW"):
         if pedir_plantilla:
-            reply_texto = conversation.PLANTILLA
+            reply_texto = conversation.PLANTILLA_CON_INSTRUCCION
         else:
             reply_texto = resultado.get("reply")
         # Solo si promete explícitamente enviarla; mencionarla no alcanza.
         if _promete_plantilla(reply_texto):
-            reply_texto = conversation.PLANTILLA
+            reply_texto = conversation.PLANTILLA_CON_INSTRUCCION
         if not reply_texto and origen == "fallback" and not nuevas:
             reply_texto = messages.compose_ack()
         elif not reply_texto and config.get("answers_enabled", True):
@@ -754,7 +758,7 @@ async def procesar(application_id, config, bot=None, channel=None):
     # repetida sin que la hayan pedido también cuenta, para no ciclar gratis.
     plantilla_no_pedida = (
         not pedir_plantilla
-        and reply_texto == conversation.PLANTILLA
+        and reply_texto == conversation.PLANTILLA_CON_INSTRUCCION
         and bool(salientes.get("REPLY"))
     )
     db.actualizar_aplicacion(

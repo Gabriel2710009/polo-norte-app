@@ -145,7 +145,8 @@ DEFAULT_AI_APPLICATIONS_CONFIG = {
     "interviewer_role_id": 1307612928211554386,
     "supervisor_channel_id": 1414583118198870026,
     "approved_channel_name": "espera-entrevista",
-    "max_clarifications": 3,
+    "max_clarifications": 8,
+    "max_questions_per_round": 3,
     "debounce_seconds": 3.0,
     "discord_reply_delay_seconds": 2.0,
     # Feature flags: ambas quedan desactivadas. mode=dry_run impide además
@@ -186,8 +187,9 @@ DEFAULT_AI_APPLICATIONS_CONFIG = {
     "max_outbound_chars": 1200,
     "ack_enabled": True,
     "answers_enabled": True,
-    # Ultra necesita margen para no truncar el JSON de análisis.
-    "max_output_tokens": 2000,
+    # El JSON de análisis necesita margen: el razonamiento previo comparte
+    # este presupuesto. Con 2000, lightning devolvía respuestas sin JSON.
+    "max_output_tokens": 4000,
     # Razonamiento previo: prioriza calidad (el dueño lo dejó prendido).
     "thinking_enabled": True,
     "daily_call_budget": 200,
@@ -208,9 +210,12 @@ DEFAULT_AI_APPLICATIONS_CONFIG = {
 
 # Claves de proveedor: mandan los defaults del código. La config guardada en DB
 # puede traer valores viejos (p.ej. modelos muertos) y ningún comando las edita.
+# max_clarifications va forzada también: con 3 rondas el flujo de 7 campos
+# derivaba a revisión humana antes de terminar de preguntar (2026-12-26).
 _CLAVES_PROVEEDOR_FIJAS = (
     "model", "model_routing", "fallback_models", "nvidia_endpoint",
     "request_timeout_seconds", "max_retries", "thinking_enabled",
+    "max_clarifications", "max_output_tokens",
 )
 
 

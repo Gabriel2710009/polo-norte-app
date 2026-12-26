@@ -31,6 +31,15 @@ class TestPlantilla(unittest.TestCase):
     def test_solicitud_de_plantilla_se_detecta(self):
         self.assertTrue(conversation.es_solicitud_plantilla("¿me das la plantilla?"))
         self.assertFalse(conversation.es_solicitud_plantilla("hola"))
+        # Intención de postularse: también entrega la plantilla.
+        self.assertTrue(conversation.es_solicitud_plantilla(
+            "hola buenas, quiero postularme a la armería"))
+        self.assertTrue(conversation.es_solicitud_plantilla(
+            "para trabajar en la armeria"))
+        self.assertTrue(conversation.es_solicitud_plantilla(
+            "¿cómo hago para postularme?"))
+        self.assertFalse(conversation.es_solicitud_plantilla(
+            "quiero trabajar más horas esta semana"))
 
     def test_plantilla_completa_no_es_solicitud(self):
         texto = (
@@ -38,11 +47,12 @@ class TestPlantilla(unittest.TestCase):
         )
         self.assertFalse(conversation.es_solicitud_plantilla(texto))
 
-    def test_fallback_entrega_solo_plantilla_exacta(self):
-        self.assertEqual(
-            conversation.fallback_reply("pasame la plantilla", CONFIG),
-            conversation.PLANTILLA,
-        )
+    def test_fallback_entrega_plantilla_con_instruccion(self):
+        salida = conversation.fallback_reply("pasame la plantilla", CONFIG)
+        self.assertEqual(salida, conversation.PLANTILLA_CON_INSTRUCCION)
+        self.assertIn(conversation.PLANTILLA, salida)
+        self.assertIn("rellenar esta plantilla", salida)
+        self.assertIn("quedás listo para la fase de entrevista", salida)
 
 
 class TestPrompt(unittest.TestCase):
@@ -187,6 +197,38 @@ class TestFallback(unittest.TestCase):
         self.assertIn("cualidades", texto)
         self.assertNotIn("APPROVED", texto)
         self.assertNotIn("OBSERVANDO", texto)
+
+    def test_faltantes_staff_en_tercera_persona(self):
+        # Regresión 2026-12-26: un encargado preguntó "qué le falta" y el
+        # bot le respondió como postulante, con datos ya cargados de más.
+        contexto = {"campos": {
+            "edad_ooc": "17", "tiempo_servidor": "365",
+            "cualidades": "activo y paciente", "mafia_banda": "no",
+        }}
+        texto = conversation.respuesta_faltantes(
+            contexto, es_staff=True, nombre="Rubio"
+        )
+        self.assertIn("al postulante le falta", texto)
+        self.assertIn("horas semanales", texto)
+        self.assertIn("nombre IC", texto)
+        self.assertIn("horario (España/Latam)", texto)
+        self.assertNotIn("Te falta", texto)
+        self.assertNotIn("edad fuera de personaje", texto)
+        self.assertNotIn("tres cualidades", texto)
+        salida = conversation.fallback_reply(
+            "¿qué le falta?", CONFIG,
+            interlocutor={"nombre": "Rubio", "categoria": "STAFF"},
+            contexto=contexto,
+        )
+        self.assertIn("al postulante le falta", salida)
+        self.assertIn("Le falta:", conversation.resumen_contexto(contexto))
+
+    def test_faltantes_postulante_en_segunda_persona(self):
+        contexto = {"campos": {"edad_ooc": "20"}}
+        texto = conversation.respuesta_faltantes(contexto)
+        self.assertTrue(texto.startswith("Te falta:"))
+        self.assertIn("nombre IC", texto)
+        self.assertNotIn("edad fuera de personaje", texto)
 
     def test_contexto_sin_datos(self):
         texto = conversation.fallback_reply(

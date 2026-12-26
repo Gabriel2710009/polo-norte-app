@@ -32,7 +32,7 @@ class TestDefaults(unittest.TestCase):
         self.assertFalse(any("bolt" in m for m in modelos))
         self.assertFalse(any("ultra" in m for m in modelos))
         self.assertTrue(c["thinking_enabled"])
-        self.assertEqual(c["max_output_tokens"], 2000)
+        self.assertEqual(c["max_output_tokens"], 4000)
         self.assertEqual(c["request_timeout_seconds"], 60)
         self.assertEqual(c["max_retries"], 1)
         self.assertEqual(c["provider_failure_limit"], 3)
@@ -40,7 +40,8 @@ class TestDefaults(unittest.TestCase):
         self.assertEqual(c["role_temporal_id"], 1352785931131813930)
         self.assertEqual(c["supervisor_channel_id"], 1414583118198870026)
         self.assertEqual(c["approved_channel_name"], "espera-entrevista")
-        self.assertEqual(c["max_clarifications"], 3)
+        self.assertEqual(c["max_clarifications"], 8)
+        self.assertEqual(c["max_questions_per_round"], 3)
 
     def test_no_incluye_config_del_modulo_antiguo(self):
         c = config_manager.DEFAULT_AI_APPLICATIONS_CONFIG
@@ -52,19 +53,22 @@ class TestDefaults(unittest.TestCase):
 class TestCarga(unittest.TestCase):
 
     def test_completa_claves_ausentes_y_respeta_mode_live(self):
-        guardada = {"enabled": True, "mode": "live", "max_clarifications": 5}
+        guardada = {"enabled": True, "mode": "live", "supervisor_channel_id": 999}
         with patch.object(config_db, "cargar_ai_applications", return_value=guardada):
             c = config_manager.load_ai_applications_config()
         self.assertTrue(c["enabled"])
         self.assertEqual(c["mode"], "live")
-        self.assertEqual(c["max_clarifications"], 5)
-        self.assertEqual(c["supervisor_channel_id"], 1414583118198870026)
+        # max_clarifications va forzada desde código (ignora la guardada).
+        self.assertEqual(c["max_clarifications"], 8)
+        self.assertEqual(c["supervisor_channel_id"], 999)
 
     def test_claves_de_proveedor_ignoran_la_config_guardada(self):
         guardada = {
             "enabled": False,
             "request_timeout_seconds": 20,
             "max_retries": 4,
+            "max_output_tokens": 2000,
+            "max_clarifications": 3,
             "fallback_models": ["nvidia/nemotron-3.5-bolt-e4b"],
             "model_routing": {"facil": "nvidia/nemotron-3.5-bolt-e4b"},
         }
@@ -76,6 +80,8 @@ class TestCarga(unittest.TestCase):
         self.assertEqual(c["max_retries"], d["max_retries"])
         self.assertEqual(c["fallback_models"], d["fallback_models"])
         self.assertEqual(c["model_routing"], d["model_routing"])
+        self.assertEqual(c["max_clarifications"], d["max_clarifications"])
+        self.assertEqual(c["max_output_tokens"], d["max_output_tokens"])
 
     def test_guarda_incluye_todas_las_claves(self):
         with patch.object(config_db, "guardar_ai_applications") as guardar:
