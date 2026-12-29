@@ -94,6 +94,18 @@ def init():
                 ultimo_intento TIMESTAMPTZ
             )
         """)
+        # Recordatorio 48 hs tras rechazo oral: solo registro de aviso (sin
+        # cambio de estado de la postulación). Canal/staff del último rechazo.
+        for _col, _tipo in (
+            ("canal_id", "TEXT"),
+            ("staff_id", "TEXT"),
+            ("aviso_24h_at", "TIMESTAMPTZ"),
+            ("aviso_48h_at", "TIMESTAMPTZ"),
+        ):
+            cur.execute(
+                f"ALTER TABLE {_TABLE_INTENTOS} "
+                f"ADD COLUMN IF NOT EXISTS {_col} {_tipo}"
+            )
 
         cur.execute(f"""
             CREATE TABLE IF NOT EXISTS {_TABLE_CONFIG} (
@@ -431,18 +443,23 @@ def obtener_intentos(usuario_id: str) -> int:
         _close_conn(conn)
 
 
-def incrementar_intento(usuario_id: str) -> int:
+def incrementar_intento(usuario_id: str, canal_id=None, staff_id=None) -> int:
     conn = _get_conn()
     cur = conn.cursor()
     try:
         cur.execute(
-            f"INSERT INTO {_TABLE_INTENTOS} (usuario_id, cantidad_intentos, ultimo_intento) "
-            "VALUES (%s, 1, NOW()) "
+            f"INSERT INTO {_TABLE_INTENTOS} (usuario_id, cantidad_intentos, "
+            "ultimo_intento, canal_id, staff_id, aviso_24h_at, aviso_48h_at) "
+            "VALUES (%s, 1, NOW(), %s, %s, NULL, NULL) "
             f"ON CONFLICT (usuario_id) DO UPDATE SET "
             f"cantidad_intentos = {_TABLE_INTENTOS}.cantidad_intentos + 1, "
-            "ultimo_intento = NOW() "
+            "ultimo_intento = NOW(), "
+            f"canal_id = COALESCE(EXCLUDED.canal_id, {_TABLE_INTENTOS}.canal_id), "
+            f"staff_id = COALESCE(EXCLUDED.staff_id, {_TABLE_INTENTOS}.staff_id), "
+            "aviso_24h_at = NULL, aviso_48h_at = NULL "
             "RETURNING cantidad_intentos",
-            (usuario_id,),
+            (usuario_id, str(canal_id) if canal_id else None,
+             str(staff_id) if staff_id else None),
         )
         nueva_cantidad = cur.fetchone()[0]
         conn.commit()
@@ -469,6 +486,50 @@ def obtener_ultimo_intento(usuario_id: str) -> datetime | None:
         return row[0] if row else None
     except Exception as e:
         logger.warning("Error obteniendo ultimo_intento para %s: %s", usuario_id, e)
+        raise
+    finally:
+        cur.close()
+        _close_conn(conn)
+
+
+def listar_intentos_para_recordatorio() -> list[dict]:
+    """Intentos con reloj de recordatorio pendiente (sin ambos avisos)."""
+    conn = _get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            f"SELECT usuario_id, cantidad_intentos, ultimo_intento, canal_id, "
+            f"staff_id, aviso_24h_at, aviso_48h_at FROM {_TABLE_INTENTOS} "
+            "WHERE ultimo_intento IS NOT NULL AND canal_id IS NOT NULL "
+            "AND (aviso_24h_at IS NULL OR aviso_48h_at IS NULL) "
+            "ORDER BY ultimo_intento ASC"
+        )
+        return _rows_to_list(cur)
+    except Exception as e:
+        logger.warning("Error listando intentos para recordatorio: %s", e)
+        raise
+    finally:
+        cur.close()
+        _close_conn(conn)
+
+
+def marcar_aviso_recordatorio(usuario_id: str, aviso: str) -> None:
+    """Registra que el aviso de 24 hs o 48 hs ya se envió (anti-duplicado)."""
+    columna = {"24h": "aviso_24h_at", "48h": "aviso_48h_at"}.get(aviso)
+    if columna is None:
+        raise ValueError(f"aviso inválido: {aviso!r} (válidos: '24h', '48h')")
+    conn = _get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            f"UPDATE {_TABLE_INTENTOS} SET {columna} = NOW() "
+            "WHERE usuario_id = %s",
+            (usuario_id,),
+        )
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        logger.warning("Error marcando aviso %s user=%s: %s", aviso, usuario_id, e)
         raise
     finally:
         cur.close()

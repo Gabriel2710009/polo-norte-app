@@ -203,6 +203,10 @@ DEFAULT_AI_APPLICATIONS_CONFIG = {
     "require_teamwork": True,
     "require_blacklist_check": True,
     "retention_days": 7,
+    # Recordatorio tras rechazo oral: aviso a las 24 hs y renombre+aviso a las 48 hs.
+    "recordatorio_48h_enabled": True,
+    "recordatorio_48h_hours": 48,
+    "recordatorio_48h_channel_name": "espera-entrevista-48h",
     "reconcile_interval_minutes": 60,
     "maintenance_enabled": False,
 }

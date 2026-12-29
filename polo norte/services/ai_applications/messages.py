@@ -9,7 +9,7 @@ import re
 
 PROPOSITOS = (
     "QUESTION", "CLARIFICATION", "ACK", "ANSWER", "REPLY",
-    "RESULT_APPROVED", "ESCALATION",
+    "RESULT_APPROVED", "ESCALATION", "RECORDATORIO_24H", "RECORDATORIO_48H",
 )
 
 _URL = re.compile(r"https?://\S+")
@@ -188,6 +188,29 @@ def compose_escalation(config=None, mencionar_entrevistador=True):
     )
 
 
+def compose_recordatorio_24h(user_id, horas_restantes):
+    """Aviso único al postulante: ya puede pedir otra entrevista."""
+    return (
+        f"⏰ Hola <@{user_id}>: ya podés solicitar una nueva entrevista. "
+        f"Te quedan aproximadamente **{horas_restantes} hs** dentro del plazo "
+        f"informado al finalizar la anterior. Cuando puedas, pedila en el canal "
+        f"correspondiente así la retomamos."
+    )
+
+
+def compose_recordatorio_48h(config=None):
+    """Aviso único al rol entrevistador al vencer las 48 hs (sin cierre auto)."""
+    config = config or {}
+    role_id = config.get("interviewer_role_id", 1307612928211554386)
+    nombre = config.get("recordatorio_48h_channel_name", "espera-entrevista-48h")
+    return (
+        f"<@&{role_id}> Pasaron **48 hs** desde la última entrevista sin que "
+        f"se solicitara una nueva. El ticket fue renombrado a `{nombre}`.\n"
+        f"Recomendación: cerrar el ticket. Es solo una recomendación: el cierre "
+        f"queda a criterio del entrevistador y el bot no lo cierra automáticamente."
+    )
+
+
 def validar_mensaje(contenido, proposito, config=None, aprobacion_validada=False):
     """Devuelve (ok, motivo). Bloquea salidas inseguras antes de enviarlas."""
     if proposito not in PROPOSITOS:
@@ -200,11 +223,14 @@ def validar_mensaje(contenido, proposito, config=None, aprobacion_validada=False
     # se excluyen del control de IDs antes de validar.
     contenido_a_revisar = _URL.sub(" ", contenido)
     if _MENCION.search(contenido):
-        permitido = (
-            proposito == "ESCALATION"
-            and config is not None
-            and f"<@&{config.get('interviewer_role_id')}>" in contenido
-        )
+        permitido = False
+        if config is not None:
+            rol = f"<@&{config.get('interviewer_role_id')}>"
+            if proposito in ("ESCALATION", "RECORDATORIO_48H") and rol in contenido:
+                permitido = True
+            elif (proposito == "RECORDATORIO_24H"
+                  and f"<@{config.get('recordatorio_user_id')}>" in contenido):
+                permitido = True
         if not permitido:
             return False, "mencion_no_autorizada"
         # La mención autorizada es información pública del servidor, no un ID

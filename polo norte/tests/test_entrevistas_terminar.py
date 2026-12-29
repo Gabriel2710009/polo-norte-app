@@ -121,7 +121,8 @@ class TestRechazoForzado(unittest.TestCase):
             rechazo_forzado=True, motivo_cierre="no cumple requisitos",
         )
         self.assertEqual(guardar.call_args.kwargs["resultado"], "NO_APROBADO")
-        incrementar.assert_called_once_with("111")
+        incrementar.assert_called_once_with(
+            "111", canal_id="5001", staff_id="999")
         mensaje = canal.send.call_args.args[0]
         self.assertIn("Motivo", mensaje)
         self.assertIn("no cumple requisitos", mensaje)

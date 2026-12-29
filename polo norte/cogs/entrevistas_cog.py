@@ -6,7 +6,7 @@ import re
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import discord
@@ -47,6 +47,11 @@ MODAL_TIMEOUT = 300
 # Ventana de carrera: una segunda interacción con el botón dentro de este lapso
 # se considera doble clic y se rechaza; más allá, el modal ya no está abierto.
 MODAL_RACE_WINDOW = 3.0
+
+# Recordatorio tras rechazo oral: aviso al postulante a mitad de plazo y
+# renombre + aviso al entrevistador al vencer (nunca cierra el ticket).
+RECORDATORIO_INTERVALO_SEG = 900
+RECORDATORIO_NOMBRE_VENCIDO = "espera-entrevista-48h"
 
 
 @dataclass
@@ -247,6 +252,124 @@ async def _limpiar_modales_abandonados():
                     session.user_id,
                 )
         await asyncio.sleep(60)
+
+
+def _aware_utc(valor):
+    if valor is None:
+        return None
+    if valor.tzinfo is None:
+        return valor.replace(tzinfo=timezone.utc)
+    return valor
+
+
+def _accion_recordatorio(fila, ahora=None, horas_limite=48):
+    """'48h', '24h' o None según reloj y avisos ya enviados (puro, sin I/O)."""
+    ultimo = _aware_utc(fila.get("ultimo_intento"))
+    if ultimo is None:
+        return None
+    ahora = _aware_utc(ahora) or datetime.now(timezone.utc)
+    transcurridas_h = (ahora - ultimo).total_seconds() / 3600
+    limite = float(horas_limite or 48)
+    if transcurridas_h >= limite and not fila.get("aviso_48h_at"):
+        return "48h"
+    if transcurridas_h >= limite / 2 and not fila.get("aviso_24h_at"):
+        return "24h"
+    return None
+
+
+def _sesion_entrevista_activa(usuario_id) -> bool:
+    try:
+        en_memoria = active_interviews.get(int(usuario_id))
+    except (TypeError, ValueError):
+        en_memoria = None
+    if en_memoria is not None and en_memoria.estado == ESTADO_ACTIVA:
+        return True
+    try:
+        sesion = entrevistas_db.recuperar_sesion_entrevista(str(usuario_id))
+    except Exception:
+        return False
+    return bool(sesion and sesion.get("estado") == ESTADO_ACTIVA)
+
+
+async def _revisar_recordatorios(bot) -> int:
+    """Avisa vencimientos de 24/48 hs tras rechazo oral. No cambia estados:
+    no archiva, no cierra el canal ni toca roles; solo mensaje, renombre a
+    las 48 hs y registro del aviso enviado. Devuelve cantidad de avisos."""
+    from services.ai_applications import messages as mensajes_app
+    from utils.config_manager import load_ai_applications_config
+
+    try:
+        config = load_ai_applications_config()
+    except Exception:
+        logger.warning("No se pudo cargar config de recordatorios; uso defaults")
+        config = {}
+    if not config.get("recordatorio_48h_enabled", True):
+        return 0
+    horas_limite = float(config.get("recordatorio_48h_hours") or 48)
+    nombre_vencido = config.get("recordatorio_48h_channel_name") or RECORDATORIO_NOMBRE_VENCIDO
+
+    enviados = 0
+    ahora = datetime.now(timezone.utc)
+    for fila in entrevistas_db.listar_intentos_para_recordatorio():
+        accion = _accion_recordatorio(fila, ahora, horas_limite)
+        if accion is None:
+            continue
+        usuario_id = str(fila.get("usuario_id"))
+        if _sesion_entrevista_activa(usuario_id):
+            continue
+        try:
+            canal_id = int(fila.get("canal_id"))
+        except (TypeError, ValueError):
+            continue
+        canal = bot.get_channel(canal_id) if bot is not None else None
+        if not isinstance(canal, discord.TextChannel):
+            logger.debug("[RECORDATORIO] Canal no resoluble canal=%s", canal_id)
+            continue
+        if accion == "48h":
+            try:
+                if canal.name != nombre_vencido:
+                    if not canal.permissions_for(canal.guild.me).manage_channels:
+                        logger.warning(
+                            "[RECORDATORIO] Sin permiso para renombrar canal=%s",
+                            canal_id)
+                        continue
+                    await canal.edit(
+                        name=nombre_vencido,
+                        reason="48 hs sin nueva solicitud tras rechazo oral")
+            except Exception as e:
+                logger.warning(
+                    "[RECORDATORIO] Error renombrando canal=%s: %s", canal_id, e)
+                continue
+            contenido = mensajes_app.compose_recordatorio_48h(config)
+        else:
+            ultimo = _aware_utc(fila.get("ultimo_intento"))
+            restantes_h = (timedelta(hours=horas_limite) - (ahora - ultimo))
+            restantes = max(1, int((restantes_h.total_seconds() + 3599) // 3600))
+            contenido = mensajes_app.compose_recordatorio_24h(usuario_id, restantes)
+        try:
+            await canal.send(contenido)
+        except Exception as e:
+            logger.warning(
+                "[RECORDATORIO] Error avisando user=%s accion=%s: %s",
+                usuario_id, accion, e)
+            continue
+        entrevistas_db.marcar_aviso_recordatorio(usuario_id, accion)
+        enviados += 1
+        logger.info(
+            "[RECORDATORIO] Aviso %s enviado user=%s canal=%s",
+            accion, usuario_id, canal_id)
+    return enviados
+
+
+async def _loop_recordatorios(bot):
+    while True:
+        try:
+            await _revisar_recordatorios(bot)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("[RECORDATORIO] Error en revisión periódica")
+        await asyncio.sleep(RECORDATORIO_INTERVALO_SEG)
 
 
 def _mensaje_no_activa(session: InterviewSession) -> str:
@@ -740,7 +863,11 @@ async def finalizar_entrevista(session: InterviewSession):
                 logger.warning("Error enviando log de aprobaci\u00f3n: %s", e)
     else:
         try:
-            entrevistas_db.incrementar_intento(str(session.user_id))
+            entrevistas_db.incrementar_intento(
+                str(session.user_id),
+                canal_id=str(session.channel_id),
+                staff_id=str(session.staff_id),
+            )
         except Exception:
             logger.exception("Error incrementando intento para %s", session.user_id)
 
@@ -751,8 +878,11 @@ async def finalizar_entrevista(session: InterviewSession):
                     f"Gracias por participar en la entrevista.\n\n"
                     f"En este momento no cumpliste con los requisitos necesarios para ingresar.\n\n"
                     f"Podr\u00e1s volver a intentarlo nuevamente dentro de **24 horas**.\n\n"
-                    f"Si despu\u00e9s de 24 hs del plazo no solicitas una nueva entrevista, "
-                    f"este ticket ser\u00e1 cerrado.\n\n"
+                    f"Ten\u00e9s hasta las **48 hs** desde ahora para solicitar una nueva "
+                    f"entrevista: a las 24 hs te avisaremos aqu\u00ed, y si pasan las 48 hs "
+                    f"sin solicitud, el ticket se renombrar\u00e1 a `espera-entrevista-48h` "
+                    f"y se avisar\u00e1 al entrevistador con la recomendaci\u00f3n de cerrar el "
+                    f"ticket (decisi\u00f3n suya; el bot no lo cierra autom\u00e1ticamente).\n\n"
                     f"**Intento:** {session.intento}/{entrevistas_db.MAX_INTENTOS}"
                 )
                 if motivo_cierre:
@@ -1397,6 +1527,7 @@ class DecisionFallosView(View):
 _recovery_locks: dict[int, asyncio.Lock] = {}
 _flow_locks: dict[int, asyncio.Lock] = {}
 _cleanup_task: asyncio.Task | None = None
+_recordatorio_task: asyncio.Task | None = None
 
 
 def _get_recovery_lock(user_id: int) -> asyncio.Lock:
@@ -3010,12 +3141,15 @@ async def config_postulacion(interaction: discord.Interaction):
     await interaction.response.send_message(embed=embed, view=ConfigPostulacionView(), ephemeral=True)
 
 
-def _iniciar_cleanup_task():
-    """Inicia el task de limpieza una sola vez (evita duplicados al recargar)."""
-    global _cleanup_task
+def _iniciar_cleanup_task(bot=None):
+    """Inicia los tasks de fondo una sola vez (evita duplicados al recargar)."""
+    global _cleanup_task, _recordatorio_task
     if _cleanup_task is None or _cleanup_task.done():
         _cleanup_task = asyncio.create_task(_limpiar_modales_abandonados())
         logger.info("[ENTREVISTA] Task de limpieza de modales iniciado")
+    if bot is not None and (_recordatorio_task is None or _recordatorio_task.done()):
+        _recordatorio_task = asyncio.create_task(_loop_recordatorios(bot))
+        logger.info("[ENTREVISTA] Task de recordatorios 24/48 hs iniciado")
 
 
 async def _avisar_entrevistador(message):
@@ -3065,7 +3199,7 @@ async def setup(bot):
     except Exception:
         logger.warning("No se pudo limpiar sesiones inconsistentes al arranque")
 
-    _iniciar_cleanup_task()
+    _iniciar_cleanup_task(bot)
 
     try:
         eliminadas = entrevistas_db.limpiar_sesiones_antiguas()
@@ -3105,12 +3239,14 @@ async def setup(bot):
 
 
 async def teardown(bot):
-    global _cleanup_task
-    if _cleanup_task is not None and not _cleanup_task.done():
-        _cleanup_task.cancel()
-        try:
-            await _cleanup_task
-        except asyncio.CancelledError:
-            pass
+    global _cleanup_task, _recordatorio_task
+    for task in (_cleanup_task, _recordatorio_task):
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
     _cleanup_task = None
-    logger.info("[ENTREVISTA] Task de limpieza de modales detenido")
+    _recordatorio_task = None
+    logger.info("[ENTREVISTA] Tasks de fondo detenidos")

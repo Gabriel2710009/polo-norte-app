@@ -139,7 +139,8 @@ class TestFinalizarActualizaIntentos(Base):
 
     def test_no_aprobada_incrementa_intento(self):
         restablecer, incrementar = self._finalizar("NO_APROBADO")
-        incrementar.assert_called_once_with("111")
+        incrementar.assert_called_once_with(
+            "111", canal_id="5001", staff_id="999")
         restablecer.assert_not_called()
 
 
